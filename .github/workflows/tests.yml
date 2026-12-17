@@ -36,3 +36,4 @@ jobs:
           python tests/ui_backup.py
           python tests/ui_restore.py
           python tests/ui_language.py
+          python tests/ui_theme.py

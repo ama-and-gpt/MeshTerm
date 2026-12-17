@@ -1,9 +1,13 @@
-# MeshTerm V1.0 — English quick start
+# MeshTerm V1.0.1 — English quick start
 
 A keyboard-driven BBS/Minitel-inspired text terminal for MeshCore Companion USB
 radios. Same Python source for Windows and Linux; no desktop GUI is required.
 Portuguese (Portugal) is the default language; press **L** on the main menu
 or select **9 > 8**, then **2** for English. The choice is saved locally.
+
+**V1.0.1:** F6 (or main-menu option 6) now recolours the entire screen,
+including unchanged headers, dividers, status and footer.
+Radio communication and stored data are unchanged.
 
 ## Before connecting a radio
 
@@ -18,7 +22,7 @@ or select **9 > 8**, then **2** for English. The choice is saved locally.
 
 ```sh
 sudo apt install python3 python3-venv
-cd MeshTerm_V1.0
+cd MeshTerm_V1.0.1
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 .venv/bin/python meshterm.py --ports
@@ -109,4 +113,6 @@ pseudo-terminal integration test using meshcore 2.3.25; the UI was exercised
 at 40×24 and 80×25 in both languages. V1.0 was not tested on a physical radio,
 a new Windows installation, or Raspberry Pi hardware. The V0.1 physical
 Heltec V3 and T-Deck test was successful according to the user.
-See README.md for deeper configuration details and previous releases.
+V1.0.1 adds four unit regression tests and full-screen theme tests in 40- and
+80-column terminal emulation. Confirmation in the original Windows console
+is still pending. See README.md for more details and previous releases.

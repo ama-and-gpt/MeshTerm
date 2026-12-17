@@ -64,8 +64,9 @@ Use the actual serial port; it may be `/dev/ttyACM0` on Linux. See the [Portugue
 | [v0.3](https://github.com/ama-and-gpt/MeshTerm/tree/v0.3) | JSON backup, local preferences and direct advert |
 | [v0.4](https://github.com/ama-and-gpt/MeshTerm/tree/v0.4) | Selective restore, RF settings and persistent history |
 | [v1.0](https://github.com/ama-and-gpt/MeshTerm/tree/v1.0) | Bilingual interface and TSV language catalogue |
+| [v1.0.1](https://github.com/ama-and-gpt/MeshTerm/tree/v1.0.1) | Full-screen phosphor colour switch (F6) |
 
-The tags were reconstructed from the five original distributed archives, with the subsequently authorized MIT license added to each. Original program source and historical documentation are preserved at the tags. The main branch adds repository documentation and the CI workflow without changing the V1.0 program.
+The tags were reconstructed from the five original distributed archives, with the subsequently authorized MIT license added to each. Original program source and historical documentation are preserved at the tags. The original repository-preparation commit added documentation and CI without changing the V1.0 program. V1.0.1 is a maintenance release based on that history.
 
 ## Tests and hardware / Testes e hardware
 
@@ -73,7 +74,7 @@ The tags were reconstructed from the five original distributed archives, with th
 python -m unittest discover -s tests -v
 ```
 
-V1.0: 17 automated tests passed on Linux with Python 3.12, plus terminal UI tests in both languages and sizes and serial protocol emulation. V0.1 and V0.2 were tested by the project owner using a physical Heltec V3 and T-Deck; a V0.3 backup was also confirmed. V1.0 has not yet been validated on a physical radio, a Windows installation or a real Raspberry Pi. CI is configured for Windows and Linux.
+V1.0: 17 automated tests passed on Linux with Python 3.12, plus terminal UI tests in both languages and sizes and serial protocol emulation. V0.1 and V0.2 were tested by the project owner using a physical Heltec V3 and T-Deck; a V0.3 backup was also confirmed. The V1.0 automated tests did not include a physical radio, Windows installation or Raspberry Pi. The project owner subsequently reported a partial theme change in the Windows console. V1.0.1 adds 4 regression tests and an actual curses/PTY colour test covering 40×24 and 80×25 terminals and both 8- and 256-colour palettes. The fix is awaiting confirmation in the owner’s Windows console. CI is configured for Windows and Linux.
 
 ## Privacy and safety / Privacidade e segurança
 

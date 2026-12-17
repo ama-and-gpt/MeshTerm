@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""MeshTerm V1.0 — terminal BBS para MeshCore Companion USB."""
+"""MeshTerm V1.0.1 — terminal BBS para MeshCore Companion USB."""
 import argparse
 import asyncio
 from collections import defaultdict, deque
@@ -21,7 +21,7 @@ from backup_tools import build_backup, save_backup, inspect_backup, write_json_e
 from channel_tools import (hashtag, named_channel, channel_uri, contact_uri,
                            contact_record, choose_slot, hex_key, PUBLIC_KEY)
 
-VERSION = "1.0"
+VERSION = "1.0.1"
 LIMIT = 140  # limite conservador em bytes UTF-8
 HISTORY = 200
 TYPES = {0: "Outro", 1: "Chat", 2: "Repeater", 3: "Room", 4: "Sensor"}
@@ -773,6 +773,8 @@ class BBS:
         self.sel = 0
         self.offset = 0
         self.theme = THEMES.index(args.theme)
+        self.theme_attr = 0
+        self._theme_pairs = None
         self.working = None
         self.poll_task = None
         self.send_task = None
@@ -799,18 +801,39 @@ class BBS:
 
     def setup_theme(self):
         c = self.c
+        self.theme_attr = 0
         try:
-            if not c.has_colors():
-                return
-            c.start_color()
-            bg = c.COLOR_BLACK
-            color = (c.COLOR_YELLOW, c.COLOR_GREEN, c.COLOR_WHITE)[self.theme]
-            if self.theme == 0 and c.COLORS >= 256:
-                color = 214
-            c.init_pair(1, color, bg)
-            self.w.bkgd(" ", c.color_pair(1))
+            if c.has_colors():
+                if self._theme_pairs is None:
+                    c.start_color()
+                    amber = 214 if c.COLORS >= 256 else c.COLOR_YELLOW
+                    colors = (amber, c.COLOR_GREEN, c.COLOR_WHITE)
+                    # Keep each theme's pair immutable: reusing one pair can
+                    # leave previously drawn cells unchanged on some terminals.
+                    if c.COLOR_PAIRS >= len(THEMES) + 1:
+                        for pair, color in enumerate(colors, 1):
+                            c.init_pair(pair, color, c.COLOR_BLACK)
+                        self._theme_pairs = tuple(c.color_pair(i)
+                                                  for i in range(1, len(THEMES) + 1))
+                    else:
+                        self._theme_pairs = ()
+                if self._theme_pairs:
+                    self.theme_attr = self._theme_pairs[self.theme]
+                elif c.COLOR_PAIRS >= 2:
+                    # Fallback for terminals with only a single usable pair.
+                    amber = 214 if c.COLORS >= 256 else c.COLOR_YELLOW
+                    color = (amber, c.COLOR_GREEN, c.COLOR_WHITE)[self.theme]
+                    c.init_pair(1, color, c.COLOR_BLACK)
+                    self.theme_attr = c.color_pair(1)
         except c.error:
             pass
+
+        # Apply the theme to empty cells as well as future text. Invalidate the
+        # physical screen so even unchanged headings and footer are repainted.
+        self.w.bkgdset(" ", self.theme_attr)
+        self.w.attrset(self.theme_attr)
+        self.w.clear()
+        self.w.clearok(True)
 
     def line(self, y, text="", attr=0, x=0):
         if not 0 <= y < self.height or x >= self.width:
@@ -821,7 +844,7 @@ class BBS:
         # deixar a ultima celula livre evita erro em terminais curses pequenos.
         s = cut(s, max(0, self.width - x - 1))
         try:
-            self.w.addstr(y, self.x0 + x, s, attr)
+            self.w.addstr(y, self.x0 + x, s, self.theme_attr | attr)
         except self.c.error:
             pass
 

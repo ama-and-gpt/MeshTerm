@@ -1,14 +1,18 @@
-# MeshTerm V1.0
+# MeshTerm V1.0.1
 
 Cliente MeshCore em modo texto, inspirado nos terminais BBS e Minitel, sem
 ambiente gráfico, pensado para Raspberry Pi, computadores antigos e CRT.
 A ligação USB utiliza o protocolo binário do firmware Companion USB através
 da biblioteca oficial meshcore_py (não é um terminal de texto AT).
 
+**V1.0.1:** a tecla F6 (ou opção 6 no menu principal) muda agora a cor
+de todo o ecrã, incluindo o cabeçalho, linhas divisórias, estado e rodapé.
+As funções de rádio, backups e histórico permanecem inalteradas.
+
 ## A primeira experiência não necessita de rádio
 
 É necessário Python 3.10 ou superior. Extrair o ZIP e abrir um terminal
-na pasta do projecto (MeshTerm ou MeshTerm_V1.0).
+na pasta do projecto (MeshTerm ou MeshTerm_V1.0.1).
 
 Linux / Raspberry Pi (Debian, Raspberry Pi OS):
 ```sh
@@ -403,7 +407,7 @@ Em Debian, Ubuntu ou Raspberry Pi OS:
 
 ```sh
 sudo apt install python3 python3-venv
-cd MeshTerm  # ou MeshTerm_V1.0 se usares o ZIP da Release
+cd MeshTerm  # ou MeshTerm_V1.0.1 se usares o ZIP da Release
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 .venv/bin/python meshterm.py --ports
@@ -423,7 +427,7 @@ Em sistemas antigos com Python anterior a 3.10 é necessário instalar
 uma versão compatível de Python; não prometemos suporte a todas as
 distribuições ou arquitecturas antigas.
 
-## Validação V1.0
+## Validação V1.0 / V1.0.1
 
 - Python 3.12 em Linux.
 - Testes unitários da recepção, limites UTF-8, identificação de contactos,
@@ -448,6 +452,9 @@ distribuições ou arquitecturas antigas.
   de idioma, persistência de preferências e histórico compatível. Testes
   da interface PT/EN nos modos 40×24 e 80×25. Não houve novo ensaio físico
   nesta versão, nem ensaio em Windows ou num Raspberry Pi real.
+- V1.0.1: quatro testes de regressão do tema, incluindo modo monocromático
+  e paletas limitadas; teste PTY da cor de todo o ecrã em 40×24 e 80×25.
+  Falta confirmar a cor no Windows na bancada do utilizador.
 - Não implementa ainda login em repetidores/rooms, cartões de
   contactos assinados antigos, edição/remoção, bloqueios, configurações avançadas, telemetria, BLE ou TCP.
 - Não é recomendada a execução simultânea com outro cliente conectado
@@ -460,7 +467,7 @@ python -m unittest discover -s tests -v
 O teste de integração PTY só se executa em Linux com a dependência instalada.
 Teste de interface opcional (Linux): instalar pexpect e pyte, depois
 `python tests/ui_smoke.py`, `python tests/ui_backup.py`, `python tests/ui_restore.py`
-e `python tests/ui_language.py`.
+`python tests/ui_language.py` e `python tests/ui_theme.py`.
 
 ## Próximas fases
 

@@ -1,5 +1,11 @@
 # Changelog / Histórico de versões
 
+## v1.0.1
+- Fix F6 / main-menu option 6: the phosphor theme applies to the entire screen, including fixed headings, dividers, status and footer, not just menus and messages.
+- Use independent colour pairs, explicit text/background attributes and a full redraw after a theme change. Preserve emphasis and selection highlights.
+- Add colour regression tests in 40- and 80-column layouts, including limited-colour fallback.
+- No changes to serial communication, RF, backups, history, preferences or dependencies.
+
 ## v1.0
 - Portuguese (Portugal) and English, selectable live through the menu or CLI.
 - UTF-8 `languages.tsv`, with Portuguese fallback for invalid/missing translations.

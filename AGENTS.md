@@ -55,3 +55,8 @@ mantendo a estabilidade de cada versão.
   Only explicitly add synthetic test fixtures after checking their contents.
 - v0.1–v1.0 are reconstructed release snapshots; keep their tags unchanged.
 - The V1.0 program source is unchanged in the repository-preparation commit.
+
+- V1.0.1: never reuse a colour pair across themes when enough pairs exist.
+  Apply the theme to text and background and invalidate the physical screen
+  on every switch; preserve highlight attributes and monochrome fallback.
+  Run python tests/ui_theme.py on Linux as a colour regression check.
