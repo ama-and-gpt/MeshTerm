@@ -42,3 +42,9 @@ mantendo a estabilidade de cada versão.
   Confirmar a configuração na releitura; em falhas, admitir alterações
   parciais. O histórico SQLite não inclui segredos de canal nem identidade
   privada; separar por identidade do rádio e hash do canal.
+- V1.0: catálogo UTF-8 languages.tsv (pt-PT e en) e módulo language.py.
+  Usar tr() explicitamente para mensagens próprias da interface; não
+  traduzir conteúdo recebido, chaves, nomes reais ou campos do protocolo.
+  Conservar estados do histórico no formato V0.4 e traduzir ao mostrar.
+  Não quebrar a preferência antiga, nem modificar outras opções ao
+  guardar apenas a língua. Preservar funcionamento em Windows e Linux.

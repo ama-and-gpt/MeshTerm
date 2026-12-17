@@ -1,6 +1,7 @@
 """MeshCore official-app JSON export + auxiliary MeshTerm metadata.
 No network/file writes until explicitly requested by the caller.
 """
+from language import tr
 from datetime import datetime
 import json
 import math
@@ -15,13 +16,13 @@ def fixed_hex(value,size):
     if isinstance(value,bytes):
         value=value.hex()
     if not isinstance(value,str) or not re.fullmatch(r"[a-fA-F0-9]{%d}"%(size*2),value):
-        raise ValueError(f"Chave invalida ({size} bytes).")
+        raise ValueError(tr('Chave invalida ({0} bytes).', size))
     return value.lower()
 
 def coord(value,limit):
     value=float(value)
     if not math.isfinite(value) or abs(value)>limit:
-        raise ValueError("Coordenadas invalidas.")
+        raise ValueError(tr('Coordenadas invalidas.'))
     return f"{value:.6f}"
 
 def official_path(contact):
@@ -53,11 +54,11 @@ def build_backup(info,device,contacts,slots,optional,private_key=None,demo=False
     """Pure conversion: portable document and metadata, not on-air actions."""
     key=fixed_hex(info["public_key"],32)
     if not any(bytes.fromhex(key)) and not demo:
-        raise ValueError("Identidade publica nula.")
+        raise ValueError(tr('Identidade publica nula.'))
     freq=round(float(info["radio_freq"])*1000)
     bw=round(float(info["radio_bw"])*1000)
     if freq<=0 or bw<=0:
-        raise ValueError("Parametros radio invalidos.")
+        raise ValueError(tr('Parametros radio invalidos.'))
     result={
       "name":str(info["name"]),
       "public_key":key,
@@ -75,7 +76,7 @@ def build_backup(info,device,contacts,slots,optional,private_key=None,demo=False
     if private_key is not None:
         secret=fixed_hex(private_key,64)
         if not any(bytes.fromhex(secret)):
-            raise ValueError("Identidade privada nula.")
+            raise ValueError(tr('Identidade privada nula.'))
         result["private_key"]=secret
     if "autoadd" in optional:
         result["auto_add_settings"]=auto_add(optional["autoadd"])
@@ -95,7 +96,7 @@ def build_backup(info,device,contacts,slots,optional,private_key=None,demo=False
     for pub,c in contacts.items():
         pub=fixed_hex(pub,32)
         if c.get("public_key") and fixed_hex(c["public_key"],32)!=pub:
-            raise ValueError("Contacto com chave incoerente.")
+            raise ValueError(tr('Contacto com chave incoerente.'))
         result["contacts"].append({
             "type":int(c["type"]),"name":str(c["adv_name"]),"custom_name":None,
             "public_key":pub,"flags":int(c["flags"]),
@@ -165,31 +166,31 @@ def save_backup(directory,official,metadata):
 def inspect_backup(path):
     path=Path(path).expanduser()
     if path.stat().st_size>LIMIT_FILE:
-        raise ValueError("Ficheiro demasiado grande.")
+        raise ValueError(tr('Ficheiro demasiado grande.'))
     data=json.loads(path.read_text(encoding="utf-8-sig"))
     if not isinstance(data,dict):
-        raise ValueError("Esperado objecto JSON.")
+        raise ValueError(tr('Esperado objecto JSON.'))
     fixed_hex(data["public_key"],32)
     if not any(x in data for x in ("private_key","radio_settings","channels","contacts")):
-        raise ValueError("Nao e um backup MeshCore oficial.")
+        raise ValueError(tr('Nao e um backup MeshCore oficial.'))
     if "private_key" in data:
         fixed_hex(data["private_key"],64)
     channels=data.get("channels",[])
     contacts=data.get("contacts",[])
     if not isinstance(channels,list) or not isinstance(contacts,list):
-        raise ValueError("Listas invalidas.")
+        raise ValueError(tr('Listas invalidas.'))
     for ch in channels:
         if not isinstance(ch["name"],str):
-            raise ValueError("Nome de canal invalido.")
+            raise ValueError(tr('Nome de canal invalido.'))
         fixed_hex(ch["secret"],16)
     for c in contacts:
         fixed_hex(c["public_key"],32)
     radio=data.get("radio_settings")
     if radio is not None:
         if not isinstance(radio,dict):
-            raise ValueError("Parametros radio invalidos.")
+            raise ValueError(tr('Parametros radio invalidos.'))
         for k in ("frequency","bandwidth","spreading_factor","coding_rate","tx_power"):
             if k not in radio or not isinstance(radio[k],(int,float)) or not math.isfinite(radio[k]):
-                raise ValueError("Parametros radio incompletos.")
+                raise ValueError(tr('Parametros radio incompletos.'))
     return {"name":str(data.get("name","")), "identity":("private_key" in data),
             "radio":radio is not None,"channels":len(channels),"contacts":len(contacts)}

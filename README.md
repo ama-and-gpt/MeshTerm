@@ -1,4 +1,4 @@
-# MeshTerm V0.4
+# MeshTerm V1.0
 
 Cliente MeshCore em modo texto, inspirado nos terminais BBS e Minitel, sem
 ambiente gráfico, pensado para Raspberry Pi, computadores antigos e CRT.
@@ -8,7 +8,7 @@ da biblioteca oficial meshcore_py (não é um terminal de texto AT).
 ## A primeira experiência não necessita de rádio
 
 É necessário Python 3.10 ou superior. Extrair o ZIP e abrir um terminal
-na pasta MeshTerm_V0.4.
+na pasta MeshTerm_V1.0.
 
 Linux / Raspberry Pi (Debian, Raspberry Pi OS):
 ```sh
@@ -20,6 +20,9 @@ Windows (PowerShell ou Windows Terminal):
 python -m pip install windows-curses
 python meshterm.py --demo
 ```
+
+O idioma inicial é português (Portugal); usa L no menu principal para escolher
+inglês, ou arranca com `--lang en`. Consulta também README_EN.md.
 
 A simulação não usa USB, Wi-Fi ou LoRa. Pode enviar mensagens fictícias,
 navegar nos contactos e verificar os ACK simulados.
@@ -76,10 +79,11 @@ O valor predefinido é 115200 baud. É possível especificar outro com --baud.
 - 6 (ou F6): alternar âmbar, verde e branco.
 - 7: criar ou juntar canal.
 - 8: nova conversa / adicionar contacto.
-- 9: backup e ferramentas (inclui restauro selectivo e configuração RF).
+- 9: backup e ferramentas (inclui restauro selectivo, RF e idioma).
+- L no menu principal, ou 9 > 8: escolher idioma Português / English.
 - N dentro das listas de canais/contactos: novo.
 - K na lista de canais: mostrar a chave do canal selecionado (ESC oculta).
-- 0 (ou F10): sair (confirmação S/N).
+- 0 (ou F10): sair (S/N em português, Y/N em inglês; ambos S e Y são aceites).
 - Setas e ENTER: escolher canal ou contacto.
 - Num diálogo: escrever, BACKSPACE, Ctrl-U (limpar), ENTER (enviar).
 - PgUp/PgDn e setas cima/baixo em conversa: consultar histórico.
@@ -342,7 +346,84 @@ anterior. A segunda permite partilhar o mesmo histórico entre versões
 que suportem esta estrutura. Em --demo, o histórico está desactivado por
 defeito; quando indicado --history-file, usa um nome com prefixo demo_.
 
-## Validação V0.4
+## Novidades V1.0 — português e inglês
+
+A versão 1.0 finaliza a primeira geração do MeshTerm, mantendo as funções
+da V0.4 e o estilo BBS/Minitel.
+
+- **L** no menu principal ou **9 > 8** abre o selector de idioma.
+- 1: Português (pt-PT); 2: English (en). O idioma muda imediatamente;
+  a selecção grava apenas a preferência de idioma, sem alterar outras
+  preferências, dados ou configuração do rádio.
+- A opção `--lang en` ou `--lang pt-PT` substitui a preferência para a
+  sessão actual. O menu guarda a sua escolha para o arranque seguinte.
+  O modo demo mantém preferências separadas, como antes.
+
+```cmd
+python meshterm.py --port COM8 --columns 80 --lang en
+```
+
+### Editor da tabela de idiomas
+
+`languages.tsv` contém uma linha para cada texto da interface, com cabeçalho
+`pt-PT<TAB>en`. É um ficheiro UTF-8 separado por caracteres TAB reais,
+não por espaços. A coluna portuguesa contém a chave de pesquisa e o texto
+predefinido; a segunda contém a tradução. Exemplo (TAB entre colunas):
+
+```tsv
+pt-PT	en
+MENU PRINCIPAL	MAIN MENU
+ACK recebido	ACK received
+Mensagem [{0}/{1} B]	Message [{0}/{1} B]
+```
+
+O módulo `language.py` aponta para a coluna do idioma activo e é chamado
+por `tr(...)`. Mantém as chaves da primeira coluna, os placeholders
+`{0}`, `{1}` e os TAB; a tradução pode reordenar os placeholders, mas
+não remover ou acrescentar nenhum. `\n` representa uma mudança de linha.
+Se a tradução não existir, for inválida ou o ficheiro faltar, usa-se
+português. Em caso de ficheiro ausente, o selector continua operacional
+em português e indica o problema ao tentar seleccionar inglês.
+A tabela é lida do directório do script, independentemente do directório
+de execução. Reinicia o programa depois de editar a tabela.
+
+Nomes reais de nós/canais, textos das mensagens, chaves e campos JSON
+não são traduzidos. Os estados de entrega continuam armazenados no
+formato da V0.4 e são traduzidos na apresentação, incluindo o histórico
+preexistente. Mensagens de erro produzidas pelo sistema operativo ou por
+bibliotecas externas podem permanecer no idioma original.
+
+### O mesmo programa em Linux/Raspberry Pi
+
+Não é necessário portar o código. Instala Python 3.10+ e as dependências
+num ambiente virtual. O `requirements.txt` instala windows-curses apenas
+no Windows; em Linux usa a biblioteca curses do Python.
+
+Em Debian, Ubuntu ou Raspberry Pi OS:
+
+```sh
+sudo apt install python3 python3-venv
+cd MeshTerm_V1.0
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python meshterm.py --ports
+.venv/bin/python meshterm.py --port /dev/ttyUSB0 --columns 80
+```
+
+A porta pode ser /dev/ttyACM0. Se o acesso for negado, em sistemas Debian
+normalmente é necessário pertencer ao grupo dialout
+(`sudo usermod -aG dialout "$USER"` e terminar/reabrir sessão).
+Não é preciso executar como root. O modo demo corre sem instalar
+meshcore: `python3 meshterm.py --demo --lang en`.
+Se copiares preferências de Windows, indica a porta Linux explicitamente
+para não reutilizar COM8. O histórico e as preferências continuam no
+directório de execução, salvo caminho indicado por opção.
+
+Em sistemas antigos com Python anterior a 3.10 é necessário instalar
+uma versão compatível de Python; não prometemos suporte a todas as
+distribuições ou arquitecturas antigas.
+
+## Validação V1.0
 
 - Python 3.12 em Linux.
 - Testes unitários da recepção, limites UTF-8, identificação de contactos,
@@ -363,6 +444,10 @@ defeito; quando indicado --history-file, usa um nome com prefixo demo_.
   Teste da interface nos modos 40×24 e 80×25, incluindo backups,
   preferências, anúncio e menus V0.2.
 - V0.4: treze testes automatizados, incluindo restauro RF/nome/localização/contactos na porta emulada, recusa de conflitos antes de escrever, backup de segurança, merges e histórico persistente. Teste de interface em 40x24 e 80x25. A V0.4 ainda não foi ensaiada numa Heltec física.
+- V1.0: 17 testes automáticos em Linux, incluindo catálogo completo, fallback
+  de idioma, persistência de preferências e histórico compatível. Testes
+  da interface PT/EN nos modos 40×24 e 80×25. Não houve novo ensaio físico
+  nesta versão, nem ensaio em Windows ou num Raspberry Pi real.
 - Não implementa ainda login em repetidores/rooms, cartões de
   contactos assinados antigos, edição/remoção, bloqueios, configurações avançadas, telemetria, BLE ou TCP.
 - Não é recomendada a execução simultânea com outro cliente conectado
@@ -374,7 +459,8 @@ python -m unittest discover -s tests -v
 ```
 O teste de integração PTY só se executa em Linux com a dependência instalada.
 Teste de interface opcional (Linux): instalar pexpect e pyte, depois
-`python tests/ui_smoke.py`, `python tests/ui_backup.py` e `python tests/ui_restore.py`.
+`python tests/ui_smoke.py`, `python tests/ui_backup.py`, `python tests/ui_restore.py`
+e `python tests/ui_language.py`.
 
 ## Próximas fases
 
@@ -382,7 +468,8 @@ Teste de interface opcional (Linux): instalar pexpect e pyte, depois
 2. V0.2: criação/adesão a canais e adição de contactos (validado pelo utilizador).
 3. V0.3: backups, preferências e anúncio manual.
 4. V0.4: restauro controlado, configuração RF e histórico persistente.
-5. Próxima etapa: telemetria e pesquisa.
-6. Variante Raspberry Pi ligada a TV CRT / terminal físico Minitel.
+5. V1.0: interface bilingue e portabilidade confirmada em Linux.
+6. Eventual próxima geração: telemetria e pesquisa.
+7. Variante Raspberry Pi ligada a TV CRT / terminal físico Minitel.
 
 Referência API: https://github.com/meshcore-dev/meshcore_py

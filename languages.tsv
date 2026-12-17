@@ -1,0 +1,346 @@
+pt-PT	en
+A iniciar...	Starting...
+A aguardar ACK	Waiting for ACK
+Sem ACK (sessao anterior)	No ACK (previous session)
+Canal {0}	Channel {0}
+Canal	Channel
+directo	direct
+{0} saltos	{0} hops
+ACK recebido	ACK received
+Aceite; sem codigo ACK	Accepted; no ACK code
+Sem ACK (nao confirmado)	No ACK (unconfirmed)
+Outro	Other
+Ambiguo	Ambiguous
+{0} [desconhecido]	{0} [unknown]
+resposta inesperada	unexpected response
+sem resposta do radio	no response from radio
+A ligar a {0}...	Connecting to {0}...
+Sem resposta. Confirma firmware Companion USB.	No response. Check Companion USB firmware.
+USB desligado. F5 para tentar novamente.	USB disconnected. F5 to retry.
+Novo anuncio detectado. F5 actualiza contactos.	New advert detected. F5 refreshes contacts.
+Radio desligado	Radio disconnected
+A ler radio / contactos / canais...	Reading radio / contacts / channels...
+Ligado.	Connected.
+ Falha ao ler: 	 Failed to read: 
+radio	radio
+contactos	contacts
+bateria	battery
+canais	channels
+Nao foi possivel consultar a fila; nova tentativa.	Could not read message queue; retrying.
+Erro de leitura USB. F5 para actualizar.	USB read error. F5 to refresh.
+Resposta de canal invalida; nada alterado.	Invalid channel response; nothing changed.
+Radio desligado.	Radio disconnected.
+Limite de canais desconhecido; F5.	Unknown channel limit; press F5.
+Posicao deixou de estar livre.	Slot is no longer free.
+Escrita nao confirmada; F5 antes de repetir.	Write not confirmed; press F5 before retrying.
+Canal indisponivel ou chave nula.	Channel unavailable or null key.
+Nao podes adicionar o proprio no.	You cannot add your own node.
+Prefixo de chave ambiguo.	Ambiguous key prefix.
+Contacto existente nao e Companion.	Existing contact is not a Companion.
+Contacto nao confirmado; F5.	Contact not confirmed; press F5.
+Identidade do radio mudou. Reconecta.	Radio identity changed. Reconnect.
+Limite de canais desconhecido.	Unknown channel limit.
+Radio desligado durante leitura.	Radio disconnected during read.
+Exportacao de identidade bloqueada pelo firmware.	Identity export blocked by firmware.
+Resposta de identidade incompleta.	Incomplete identity response.
+Metadados de seguranca nao guardados.	Safety metadata was not saved.
+Canal nao confirmado.	Channel not confirmed.
+Lista de contactos mudou; F5.	Contact list changed; press F5.
+Contacto nao confirmado.	Contact not confirmed.
+Configuracao nao confirmada na releitura.	Configuration not confirmed on readback.
+Alteracao possivelmente parcial. F5. 	Changes may be partial. Press F5. 
+Destino ou texto invalido	Invalid destination or text
+Destino indisponivel	Destination unavailable
+Aceite pelo radio	Accepted by radio
+Heltec V3 (simulada)	Heltec V3 (simulated)
+DEMO LOCAL - nenhum pacote RF.	LOCAL DEMO - no RF packets.
+Canal indisponivel.	Channel unavailable.
+TX simulada	Simulated TX
+MeshTerm: mínimo 40x20.	MeshTerm: minimum 40x20.
+Aumenta o terminal. F10 sai.	Enlarge terminal. F10 exits.
+SERIE	SERIAL
+MENU PRINCIPAL	MAIN MENU
+1 - Canais / Publico ({0} por ler)	1 - Channels / Public ({0} unread)
+2 - Contactos / Privadas ({0})	2 - Contacts / Private ({0})
+3 - Estado do terminal	3 - Terminal status
+4 - Ajuda / comandos	4 - Help / commands
+5 - Actualizar / ligar	5 - Refresh / connect
+6 - Fosforo: {0}	6 - Phosphor: {0}
+7 - Criar / juntar canal	7 - Create / join channel
+8 - Nova conversa / contacto	8 - New chat / contact
+9 - Backup / ferramentas	9 - Backup / tools
+0 - Terminar sessao	0 - End session
+Selecciona uma opcao [0-9].	Select an option [0-9].
+CANAIS	CHANNELS
+CONTACTOS	CONTACTS
+Nenhum registo. F5 actualiza.	No entries. F5 refreshes.
+N: novo  K: chave  ENTER: abrir	N: new  K: key  ENTER: open
+N: nova conversa  ENTER: abrir	N: new chat  ENTER: open
+BACKUP / FERRAMENTAS	BACKUP / TOOLS
+1 - Backup sem chave de identidade	1 - Backup without identity key
+2 - Backup com identidade privada	2 - Backup with private identity
+3 - Verificar ficheiro de backup	3 - Inspect backup file
+4 - Guardar preferencias locais	4 - Save local preferences
+5 - Enviar anuncio directo	5 - Send direct advert
+6 - Restauro selectivo	6 - Selective restore
+7 - Configuracao RF	7 - RF configuration
+ESC - Voltar	ESC - Back
+Backups ficam no PC, nao na rede.	Backups stay on the PC, not the mesh.
+CONFIRMAR BACKUP	CONFIRM BACKUP
+Nome, radio, contactos, canais.	Name, radio, contacts, channels.
+Inclui SEGREDOS de canais.	Includes channel SECRETS.
+INCLUI CHAVE PRIVADA DE IDENTIDADE.	INCLUDES PRIVATE IDENTITY KEY.
+Nao inclui chave privada do no.	Node private key is not included.
+JSON sem palavra-passe.	JSON is not password protected.
+Guarda em local seguro.	Keep in a safe place.
+Criar backup local? S/N	Create local backup? Y/N
+A PROCESSAR CONFIGURACAO	PROCESSING CONFIGURATION
+Aguarda; nao retires o USB.	Wait; do not unplug USB.
+RESULTADO DO BACKUP / RESTAURO	BACKUP / RESTORE RESULT
+VERIFICAR JSON	INSPECT JSON
+Caminho do ficheiro de backup:	Backup file path:
+So verifica; nao altera o radio.	Inspection only; radio unchanged.
+ENTER verifica  ESC cancela	ENTER inspect  ESC cancel
+RESTAURO SELECTIVO	SELECTIVE RESTORE
+Caminho do JSON MeshCore:	MeshCore JSON path:
+CTRL-U limpa o campo.	CTRL-U clears the field.
+ENTER abre  ESC cancela	ENTER open  ESC cancel
+ESCOLHER O QUE RESTAURAR	CHOOSE WHAT TO RESTORE
+Origem: 	Source: 
+ (ausente)	 (missing)
+Identidade mantida; so novos canais.	Identity kept; new channels only.
+1-5 alterna  ENTER confirma	1-5 toggle  ENTER confirm
+CONFIRMAR RESTAURO	CONFIRM RESTORE
+Backup de seguranca antes da escrita.	Safety backup before writing.
+Canais/contactos: apenas novos.	Channels/contacts: new entries only.
+RF/localizacao podem mudar.	RF/location may change.
+Identidade nao sera alterada.	Identity will not change.
+Aplicar? S/N	Apply? Y/N
+S - aplicar   N/ESC - cancelar	Y - apply   N/ESC - cancel
+CONFIGURACAO RF	RF CONFIGURATION
+Freq. MHz	Freq. MHz
+CTRL-U limpa. Setas mudam campo.	CTRL-U clear. Arrows change field.
+ENTER avanca/confirma  ESC cancela	ENTER next/confirm  ESC cancel
+CONFIRMAR CONFIGURACAO RF	CONFIRM RF CONFIGURATION
+Pode perder ligacao com outros nos.	You may lose contact with other nodes.
+Respeita frequencia/potencia locais.	Follow local frequency/power limits.
+Backup antes de escrever. S/N	Backup before writing. Y/N
+ANUNCIO DIRECTO	DIRECT ADVERT
+Enviar um anuncio do no?	Send a node advert?
+Transmite a identidade do radio.	Broadcasts the radio identity.
+Confirmar? S/N	Confirm? Y/N
+CRIAR / JUNTAR CANAL	CREATE / JOIN CHANNEL
+1 - Juntar / criar #hashtag	1 - Join / create #hashtag
+2 - Criar canal privado	2 - Create private channel
+3 - Juntar canal privado	3 - Join private channel
+4 - Importar link MeshCore	4 - Import MeshCore link
+So usa posicoes livres do radio.	Uses only free radio slots.
+NOVA CONVERSA	NEW CHAT
+1 - Escolher contacto existente	1 - Select existing contact
+2 - Adicionar por chave publica	2 - Add by public key
+3 - Importar link de contacto	3 - Import contact link
+Abre o chat sem transmitir.	Opens chat without transmitting.
+Nome e chave partilhados em privado.	Name and key shared privately.
+Exemplo: #quinta (nao e privado)	Example: #farm (not private)
+Cola o link meshcore://... completo.	Paste full meshcore://... link.
+Chave publica de 64 caracteres hex.	64-character hexadecimal public key.
+{0} caracteres	{0} characters
+ENTER continua  ESC cancela	ENTER continue  ESC cancel
+CONFIRMAR ALTERACAO	CONFIRM CHANGE
+Contacto	Contact
+Adicionar ao radio? S/N	Add to radio? Y/N
+Nao transmite mensagens.	Does not transmit messages.
+A GUARDAR / LER RADIO	WRITING / READING RADIO
+Aguarda a resposta da Heltec.	Waiting for the Heltec response.
+CHAVE DO CANAL	CHANNEL KEY
+Partilha apenas com quem autorizas.	Share only with authorised people.
+ESC oculta a chave.	ESC hides the key.
+CANAL: 	CHANNEL: 
+PRIVADA: 	PRIVATE: 
+EU	ME
+Mensagem [{0}/{1} B]	Message [{0}/{1} B]
+Somente leitura / sem destino valido	Read-only / no valid destination
+ENTER envia  PgUp/PgDn  ESC volta	ENTER send  PgUp/PgDn  ESC back
+ESTADO DO TERMINAL	TERMINAL STATUS
+Modelo: {0}	Model: {0}
+Porta: {0}	Port: {0}
+Contactos: {0}  Canais: {1}	Contacts: {0}  Channels: {1}
+Chave: {0}...	Key: {0}...
+Historico: 	History: 
+ERRO	ERROR
+Estado: 	Status: 
+AJUDA	HELP
+ESC: menu / voltar	ESC: menu / back
+F1: canais   F2: contactos	F1: channels   F2: contacts
+F3: estado   F4: ajuda	F3: status   F4: help
+F5: actualiza / liga	F5: refresh / connect
+F6: cor      F10: sair	F6: colour     F10: exit
+7/N: criar ou juntar canal.	7/N: create or join channel.
+8/N: nova conversa / contacto.	8/N: new chat / contact.
+K: mostrar chave na lista de canais.	K: show key in channel list.
+9: backup e ferramentas.	9: backup and tools.
+Setas + ENTER: abrir conversa.	Arrows + ENTER: open conversation.
+Escreve a mensagem e usa ENTER.	Type a message and press ENTER.
+PgUp/PgDn: ler historico.	PgUp/PgDn: read history.
+Canal: aceite pelo radio != entrega.	Channel: radio acceptance != delivery.
+Privada: ACK confirma recepcao.	Private: ACK confirms receipt.
+Sem reenvio automatico. Historico local.	No automatic retry. Local history.
+Historico: erro de acesso ao disco	History: disk access error
+Sair? S/N	Exit? Y/N
+ESC MENU | F5 ACT | F6 COR | F10 SAIR	ESC MENU | F5 REF | F6 COL | F10 EXIT
+Falha: 	Error: 
+Falha na ligacao: %s	Connection failed: %s
+Aguarda a operacao em curso.	Wait for the current operation.
+Aguarda o envio.	Wait for the send to complete.
+Envio nao confirmado: 	Send not confirmed: 
+CANAL HASHTAG	HASHTAG CHANNEL
+Nome / #hashtag:	Name / #hashtag:
+CRIAR CANAL PRIVADO	CREATE PRIVATE CHANNEL
+Nome do canal:	Channel name:
+JUNTAR CANAL PRIVADO	JOIN PRIVATE CHANNEL
+Chave (32 hex):	Key (32 hex):
+LINK DE CANAL	CHANNEL LINK
+Link do convite:	Invitation link:
+ADICIONAR CONTACTO	ADD CONTACT
+Nome do contacto:	Contact name:
+Chave publica (64 hex):	Public key (64 hex):
+LINK DE CONTACTO	CONTACT LINK
+Link do contacto:	Contact link:
+Liga o radio / aguarda F5.	Connect radio / wait for F5.
+Preenche o campo.	Fill in the field.
+Canal criado. ESC abre canais.	Channel created. ESC opens channels.
+Canal adicionado.	Channel added.
+Canal ja configurado.	Channel already configured.
+Contacto adicionado.	Contact added.
+Contacto ja existente.	Contact already exists.
+Backup criado:	Backup created:
+Canais: {0} / Contactos: {1}	Channels: {0} / Contacts: {1}
+Identidade privada: 	Private identity: 
+SIM	YES
+NAO	NO
+Metadados: 	Metadata: 
+guardados	saved
+falha; JSON principal guardado	failed; main JSON saved
+IMPORTANTE: JSON sem encriptacao.	IMPORTANT: JSON is unencrypted.
+Omitido: 	Omitted: 
+Estrutura MeshCore reconhecida.	MeshCore structure recognised.
+No: 	Node: 
+Radio: 	Radio: 
+Verificacao local; nao restaurado.	Local inspection; not restored.
+JSON invalido ou inacessivel.	Invalid or inaccessible JSON.
+Radio RF	RF radio
+Nome do no	Node name
+Localizacao	Location
+Canais	Channels
+Contactos	Contacts
+Alteracoes confirmadas: {0}	Confirmed changes: {0}
+Entradas ja existentes: {0}	Existing entries: {0}
+Identidade mantida.	Identity unchanged.
+Backup de seguranca:	Safety backup:
+Sem alteracoes; nao foi necessario backup.	No changes; no backup needed.
+Restauro/configuracao interrompido.	Restore/configuration interrupted.
+F5 actualiza. Pode haver alteracoes parciais.	F5 refreshes. Changes may be partial.
+Preferencias guardadas.	Preferences saved.
+Falha ao guardar preferencias.	Could not save preferences.
+Anuncio aceite.	Advert accepted.
+Anuncio simulado.	Simulated advert.
+Configuracao RF indisponivel.	RF configuration unavailable.
+Selecciona pelo menos uma secao.	Select at least one section.
+Radio indisponivel; aguarda.	Radio unavailable; please wait.
+Destino indisponivel - somente leitura.	Destination unavailable - read-only.
+Escreve uma mensagem (max. 140 bytes).	Type a message (max. 140 bytes).
+A enviar...	Sending...
+MeshTerm BBS para MeshCore USB serie	MeshTerm BBS for MeshCore USB serial
+COM3 ou /dev/ttyUSB0	COM3 or /dev/ttyUSB0
+simulacao completamente local	fully local simulation
+lista portas serie	list serial ports
+substituir caracteres nao ASCII	replace non-ASCII characters
+conservar unicode	preserve Unicode
+pasta local dos backups	local backup directory
+verifica JSON sem abrir o radio	inspect JSON without opening the radio
+ficheiro SQLite do historico local	local SQLite history file
+nao carregar nem guardar mensagens	do not load or save messages
+Backup MeshCore: estrutura reconhecida	MeshCore backup: structure recognised
+No:	Node:
+Canais:	Channels:
+Contactos:	Contacts:
+Radio:	Radio:
+| Identidade privada:	| Private identity:
+Backup invalido ou inacessivel. Nenhum dado escrito.\n	Invalid or inaccessible backup. No data written.\n
+baud invalido	invalid baud rate
+--demo nao abre USB; nao combinar com --port ou --ports	--demo does not open USB; do not combine with --port or --ports
+Instala primeiro: python -m pip install -r requirements.txt\n	Install first: python -m pip install -r requirements.txt\n
+Sem portas serie detectadas.	No serial ports detected.
+Nenhuma porta detectada. Liga o radio, indica --port ou usa --demo.\n	No ports detected. Connect the radio, specify --port or use --demo.\n
+Numero da porta: 	Port number: 
+Seleccao cancelada ou invalida.\n	Selection cancelled or invalid.\n
+No Windows instala windows-curses: python -m pip install windows-curses\n	On Windows install windows-curses: python -m pip install windows-curses\n
+Executa num terminal interactivo (minimo 40x20): {0}\n	Run in an interactive terminal (minimum 40x20): {0}\n
+Chave invalida ({0} bytes).	Invalid key ({0} bytes).
+Coordenadas invalidas.	Invalid coordinates.
+Identidade publica nula.	Null public identity.
+Parametros radio invalidos.	Invalid radio parameters.
+Identidade privada nula.	Null private identity.
+Contacto com chave incoerente.	Contact key mismatch.
+Ficheiro demasiado grande.	File too large.
+Esperado objecto JSON.	Expected a JSON object.
+Nao e um backup MeshCore oficial.	Not an official MeshCore backup.
+Listas invalidas.	Invalid lists.
+Nome de canal invalido.	Invalid channel name.
+Parametros radio incompletos.	Incomplete radio parameters.
+Nome: 1 a 31 bytes UTF-8.	Name: 1 to 31 UTF-8 bytes.
+Chave: {0} caracteres hexadecimais.	Key: {0} hexadecimal characters.
+Chave nula nao permitida.	Null key not allowed.
+Indica um #hashtag sem espacos.	Enter a #hashtag without spaces.
+Usa o menu de hashtag ou o canal Public.	Use the hashtag menu or Public channel.
+Chave privada invalida.	Invalid private key.
+Esperado link meshcore://{0}/add?...	Expected meshcore://{0}/add?... link
+Link com parametros repetidos.	Link contains duplicate parameters.
+Canais regionais ainda nao suportados.	Regional channels are not yet supported.
+Chave nao corresponde ao hashtag.	Key does not match the hashtag.
+Chave Public incorrecta.	Incorrect Public key.
+Apenas contactos Companion (tipo 1).	Companion contacts only (type 1).
+Ja existe canal com esse nome ou chave.	A channel with that name or key already exists.
+Public nao encontrado. Slot 0 protegido.	Public not found. Slot 0 is protected.
+Sem posicao livre confirmada no radio.	No confirmed free slot on the radio.
+Backup demasiado grande.	Backup too large.
+Backup nao e um objecto JSON.	Backup is not a JSON object.
+{0} fora do intervalo permitido.	{0} outside permitted range.
+Nome invalido ou demasiado longo (31 bytes).	Invalid or too long name (31 bytes).
+Parametros RF ausentes.	Missing RF parameters.
+Frequencia em kHz	Frequency in kHz
+Mudanca de banda RF bloqueada.	RF band change blocked.
+Largura de banda Hz	Bandwidth in Hz
+Potencia maxima da placa	Board maximum power
+Potencia TX	TX power
+Usa MHz/kHz com ate tres casas decimais.	Use MHz/kHz with up to three decimals.
+Parametros RF invalidos.	Invalid RF parameters.
+Selecciona as secoes a restaurar.	Select the sections to restore.
+Posicao ausente.	Position missing.
+Canais ausentes.	Channels missing.
+Canal invalido.	Invalid channel.
+Canal sem nome ou chave nula.	Channel with no name or null key.
+Chave de hashtag inconsistente.	Inconsistent hashtag key.
+Conflito em canal; nada restaurado.	Channel conflict; nothing restored.
+Canal Public diferente; slot 0 protegido.	Different Public channel; slot 0 protected.
+Sem lugares suficientes para canais.	Not enough free channel slots.
+Contactos ausentes.	Contacts missing.
+Contacto invalido.	Invalid contact.
+Prefixo de contacto ambiguo.	Ambiguous contact prefix.
+Tipo de contacto	Contact type
+Ultimo anuncio	Last advert
+Limite de contactos desconhecido ou excedido.	Contact limit unknown or exceeded.
+L: Idioma / Language	L: Language / Idioma
+8 - Idioma / Language	8 - Language / Idioma
+IDIOMA / LANGUAGE	LANGUAGE / IDIOMA
+Escolhe o idioma [1-2].	Choose language [1-2].
+Idioma guardado.	Language saved.
+Idioma alterado; falha ao guardar.	Language changed; could not save.
+L: idioma (menu principal).	L: language (main menu).
+idioma da interface (pt-PT ou en)	interface language (pt-PT or en)
+Idioma: {0}	Language: {0}
+ESTACAO-BASE: Boas, rede operacional!	ESTACAO-BASE: Hello, network operational!
+Ola! Teste de terminal.	Hello! Terminal test.
+0-9 | L: Idioma / Language	0-9 | L: Language / Idioma
+Ficheiro de idiomas indisponivel.	Language file unavailable.
+Python sem curses. Instala uma versao com suporte curses.\n	Python lacks curses. Install a build with curses support.\n
