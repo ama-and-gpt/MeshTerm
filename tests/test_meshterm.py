@@ -9,6 +9,7 @@ from pathlib import Path
 from collections import deque
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from meshterm import State, Radio, Demo, Message, valid_text, clean, wrap, cells
+from channel_tools import hashtag, named_channel, channel_uri, contact_uri, choose_slot, PUBLIC_KEY
 
 class StateTests(unittest.TestCase):
     def test_receive_and_unread(self):
@@ -50,6 +51,32 @@ class StateTests(unittest.TestCase):
         self.assertFalse(s.history)
         self.assertFalse(s.contacts)
 
+class ManagementTests(unittest.TestCase):
+    def test_hash_and_links(self):
+        name,key=hashtag("test")
+        self.assertEqual((name,key.hex()),("#test","9cd8fcf22a47333b591d96a2b848b73f"))
+        self.assertEqual(channel_uri("meshcore://channel/add?name=%23test&secret="+key.hex()),(name,key))
+        self.assertEqual(contact_uri("meshcore://contact/add?name=T-Deck&public_key="+"ab"*32+"&type=1"),("T-Deck","ab"*32))
+        for bad in ("meshcore://channel/add?name=%23test&secret="+"aa"*16,
+                    "meshcore://channel/add?name=Private&secret="+"00"*16,
+                    "meshcore://channel/add?name=Private&secret="+"aa"*16+"&region_scope=Portugal"):
+            with self.assertRaises(ValueError):
+                channel_uri(bad)
+    def test_safe_slot(self):
+        name,key=hashtag("test")
+        slots={0:("",bytes(16)),1:("occupied",b"a"*16),2:("",bytes(16))}
+        self.assertEqual(choose_slot(slots,name,key),(2,True))
+        slots[2]=(name,key)
+        self.assertEqual(choose_slot(slots,name,key),(2,False))
+        with self.assertRaises(ValueError):
+            choose_slot(slots,name,b"b"*16)
+        with self.assertRaises(ValueError):
+            choose_slot(slots,"new",b"b"*16)
+    def test_random_private(self):
+        name,key=named_channel("Quinta")
+        self.assertEqual(len(key),16)
+        self.assertNotEqual(key,named_channel("Quinta")[1])
+
 class DemoTests(unittest.IsolatedAsyncioTestCase):
     async def test_demo(self):
         s=State()
@@ -61,6 +88,14 @@ class DemoTests(unittest.IsolatedAsyncioTestCase):
         s.wait_ack(m,code,timeout)
         await asyncio.sleep(.8)
         self.assertEqual(m.status,"ACK recebido")
+        name,secret=named_channel("Teste privado")
+        idx,created=await r.add_channel(name,secret)
+        self.assertTrue(created)
+        self.assertEqual(await r.channel_secret(idx),(name,secret))
+        self.assertEqual(await r.add_channel(name,secret),(idx,False))
+        prefix,created=await r.add_chat_contact("Novo","ab"*32)
+        self.assertTrue(created)
+        self.assertTrue(s.can_send(("dm",prefix)))
         await r.close()
 
 @unittest.skipUnless(sys.platform.startswith("linux"),"PTY Linux")
@@ -78,6 +113,9 @@ class SerialTests(unittest.IsolatedAsyncioTestCase):
         frames=[]
         prefix=bytes.fromhex("aabbccddeeff")
         key=prefix+bytes(26)
+        channels={0:(b"Public",PUBLIC_KEY),1:(b"",bytes(16)),2:(b"guardado",b"g"*16),3:(b"",bytes(16))}
+        contacts={key:bytes([1,0,255])+bytes(64)+b"BASE".ljust(32,b"\0")+
+                  struct.pack("<IiiI",int(time.time()),0,0,int(time.time()))}
         pending=deque([
             bytes([17,32,0,0,0,1,0])+struct.pack("<I",int(time.time()))+b"BASE: teste canal",
             bytes([16,40,0,0])+prefix+bytes([0,0])+struct.pack("<I",int(time.time()))+b"teste privado",
@@ -104,18 +142,27 @@ class SerialTests(unittest.IsolatedAsyncioTestCase):
                     send(bytes([5,1,20,22])+bytes(32)+bytes(8)+bytes(4)+
                          struct.pack("<IIBB",869525,62500,8,8)+b"TEST-RADIO")
                 elif op==22:
-                    send(bytes([13,10,10,2])+bytes(4)+b"2026-12-17".ljust(12,b"\0")+
+                    send(bytes([13,10,10,4])+bytes(4)+b"2026-12-17".ljust(12,b"\0")+
                          b"Heltec V3 emulada".ljust(40,b"\0")+b"1.0".ljust(20,b"\0")+bytes(2))
                 elif op==4:
-                    send(b"\x02"+struct.pack("<I",1))
-                    send(b"\x03"+key+bytes([1,0,255])+bytes(64)+b"BASE".ljust(32,b"\0")+
-                         struct.pack("<IiiI",int(time.time()),0,0,int(time.time())))
+                    send(b"\x02"+struct.pack("<I",len(contacts)))
+                    for contact_key,record in contacts.items():
+                        send(b"\x03"+contact_key+record)
                     send(b"\x04"+struct.pack("<I",int(time.time())))
                 elif op==20:
                     send(b"\x0c"+struct.pack("<HII",3980,1,100))
                 elif op==31:
-                    name=b"Public" if data[1]==0 else b""
-                    send(bytes([18,data[1]])+name.ljust(32,b"\0")+bytes(16))
+                    name,secret=channels[data[1]]
+                    send(bytes([18,data[1]])+name.ljust(32,b"\0")+secret)
+                elif op==32:
+                    assert data[1]>0 and channels[data[1]]==(b"",bytes(16))
+                    channels[data[1]]=(data[2:34].rstrip(b"\0"),data[34:50])
+                    send(b"\x00")
+                elif op==9:
+                    new_key=data[1:33]
+                    assert new_key not in contacts
+                    contacts[new_key]=data[33:]+struct.pack("<I",int(time.time()))
+                    send(b"\x00")
                 elif op==10:
                     send(pending.popleft() if pending else b"\x0a")
                 elif op==3:
@@ -134,7 +181,7 @@ class SerialTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(r.connect(),12)
             self.assertTrue(s.connected)
             self.assertEqual(s.info["name"],"TEST-RADIO")
-            self.assertEqual(s.channels,{0:"Public"})
+            self.assertEqual(s.channels,{0:"Public",2:"guardado"})
             self.assertEqual(s.battery,3980)
             self.assertEqual(s.contact_name(prefix.hex()),"BASE")
             poll=asyncio.create_task(r.poll())
@@ -154,6 +201,22 @@ class SerialTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(.3)
             self.assertEqual(m.status,"ACK recebido")
             self.assertTrue(any(f[0]==2 and f.endswith(b"TX privada") for f in frames))
+            nm,sec=hashtag("quinta")
+            self.assertEqual(await r.add_channel(nm,sec),(1,True))
+            self.assertEqual(channels[1],(b"#quinta",sec))
+            self.assertEqual(await r.add_channel(nm,sec),(1,False))
+            self.assertEqual(await r.channel_secret(1),(nm,sec))
+            self.assertEqual(channels[2],(b"guardado",b"g"*16))
+            private_name,private_secret=named_channel("Casa")
+            self.assertEqual(await r.add_channel(private_name,private_secret),(3,True))
+            with self.assertRaises(ValueError):
+                await r.add_channel(*hashtag("sem-espaco"))
+            self.assertEqual(len([f for f in frames if f[0]==32]),2)
+            new_key="ab"*32
+            self.assertEqual(await r.add_chat_contact("T-DECK",new_key),(new_key[:12],True))
+            self.assertTrue(s.can_send(("dm",new_key[:12])))
+            self.assertEqual(await r.add_chat_contact("T-DECK",new_key),(new_key[:12],False))
+            self.assertEqual(len([f for f in frames if f[0]==9]),1)
         finally:
             if poll:
                 poll.cancel()

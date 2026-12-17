@@ -1,4 +1,4 @@
-# MeshTerm V0.1
+# MeshTerm V0.2
 
 Cliente MeshCore em modo texto, inspirado nos terminais BBS e Minitel, sem
 ambiente gráfico, pensado para Raspberry Pi, computadores antigos e CRT.
@@ -8,7 +8,7 @@ da biblioteca oficial meshcore_py (não é um terminal de texto AT).
 ## A primeira experiência não necessita de rádio
 
 É necessário Python 3.10 ou superior. Extrair o ZIP e abrir um terminal
-na pasta MeshTerm_V0.1.
+na pasta MeshTerm_V0.2.
 
 Linux / Raspberry Pi (Debian, Raspberry Pi OS):
 ```sh
@@ -74,6 +74,10 @@ O valor predefinido é 115200 baud. É possível especificar outro com --baud.
 - 4 (ou F4): ajuda.
 - 5 (ou F5): ler novamente contactos/canais/estado ou reconectar.
 - 6 (ou F6): alternar âmbar, verde e branco.
+- 7: criar ou juntar canal.
+- 8: nova conversa / adicionar contacto.
+- N dentro das listas de canais/contactos: novo.
+- K na lista de canais: mostrar a chave do canal selecionado (ESC oculta).
 - 0 (ou F10): sair (confirmação S/N).
 - Setas e ENTER: escolher canal ou contacto.
 - Num diálogo: escrever, BACKSPACE, Ctrl-U (limpar), ENTER (enviar).
@@ -87,7 +91,8 @@ privadas usa o prefixo de chave do protocolo, não o nome visível.
 
 Por desenho, as mensagens não são enviadas automaticamente, não se
 publicitam dados de sensores e não se altera frequência, potência,
-região, identidade, canais, chaves ou contactos do rádio.
+região ou identidade. Canais e contactos são adicionados apenas mediante
+confirmação explícita no menu. Não são sobrescritos nem eliminados.
 
 A fila do Companion é consultada periodicamente. Em publicações, "Aceite
 pelo radio" indica que o rádio aceitou o comando, não que os outros nós
@@ -95,6 +100,68 @@ receberam. Nas privadas, o ACK indica recepção confirmada; se expirar, não
 há reenvio automático. Num erro de envio, o rascunho é preservado e não
 há confirmação de entrega. O limite conservador é 140 bytes UTF-8,
 não necessariamente 140 caracteres.
+
+## Novidades V0.2 — gerir canais e iniciar conversas
+
+A V0.1 foi validada pelo utilizador numa Heltec V3 real em Windows,
+incluindo comunicação bidireccional privada com um T-Deck e ACK.
+
+No menu principal escolhe **7**, ou **N** na lista de canais:
+
+1. Criar/aderir a hashtag: escreve, por exemplo, #meshteste, ENTER e S.
+   Noutro nó MeshCore, adiciona exactamente #meshteste; maiúsculas e
+   minúsculas importam. Este tipo de canal não é privado.
+2. Criar canal privado: escolhe um nome (sem #), ENTER e S. É gerada uma
+   chave aleatória de 16 bytes, apresentada em hexadecimal apenas no
+   ecrã local após a criação. No T-Deck, outro nó ou aplicação MeshCore,
+   acrescenta um canal privado com o mesmo nome e a mesma chave.
+3. Juntar a canal privado: introduz nome e chave de 32 caracteres hex,
+   e confirma. A chave é mascarada durante a introdução.
+4. Importar link: cola um link de convite oficial
+   meshcore://channel/add?name=...&secret=... (não suporta region_scope).
+
+A adição de um canal ocorre na primeira posição realmente vazia
+(nome vazio e chave nula), depois de ler todas as posições do rádio.
+A posição 0 (Public) nunca é sobrescrita; não há remoção ou edição de
+canais nesta versão. Se existir o mesmo nome e a mesma chave, o canal
+é reaberto sem escrita. Nome/chave em conflito, ausência de lugares,
+ou respostas incertas são recusados. O programa confirma a escrita
+voltando a ler a posição. Se houver erro/disconexão durante uma
+escrita, usa F5 para confirmar o estado antes de repetir.
+
+**8** no menu principal ou **N** na lista de contactos:
+
+- Escolher contacto existente: abre uma nova conversa privada.
+- Adicionar um Companion pelo nome e chave pública de 64 hex.
+- Importar link meshcore://contact/add?name=...&public_key=...&type=1.
+  O link de contacto deve ser de um Companion (tipo 1). Não são
+  suportados ainda cartões assinados no formato antigo meshcore://HEX.
+  Confirma a identidade/chave pública com o destinatário por um meio
+  fiável; introduzir uma chave não autentica quem a forneceu.
+- Os contactos novos ficam guardados no rádio. Sem rota conhecida
+  começa em flood, de acordo com o funcionamento normal de MeshCore.
+- Nenhuma destas operações envia uma mensagem automaticamente.
+
+Em canais privados, a chave é comum ao grupo: não a partilhes
+publicamente, nem incluas em capturas de ecrã. O MeshTerm não escreve
+as chaves em ficheiros nem as envia em mensagens. A configuração fica
+no rádio. O código de gestão usa o protocolo Companion documentado:
+https://github.com/meshcore-dev/MeshCore/blob/main/docs/companion_protocol.md
+e https://github.com/meshcore-dev/MeshCore/blob/main/docs/qr_codes.md.
+
+### Teste na Heltec e T-Deck
+
+Fecha o MeshTerm V0.1. Extrai a nova versão para uma pasta separada.
+As dependências são as mesmas. Liga a Heltec pela porta que já
+funcionava (exemplo COM8):
+
+```cmd
+python meshterm.py --port COM8 --columns 80
+```
+
+Cria #meshteste na Heltec, adiciona o mesmo hashtag ao T-Deck e envia
+uma mensagem de teste de cada lado. Depois experimenta um canal privado.
+Não é preciso regravar o firmware.
 
 ## CRT / modo texto
 
@@ -114,7 +181,7 @@ com curses; **não é directamente software Videotex nem um driver DIN
 para Minitel físico**. Essa ligação pode ser desenvolvida depois,
 mantendo o adaptador MeshCore.
 
-## Validação V0.1
+## Validação V0.2
 
 - Python 3.12 em Linux.
 - Testes unitários da recepção, limites UTF-8, identificação de contactos,
@@ -124,10 +191,14 @@ mantendo o adaptador MeshCore.
   bateria, RX público/privado, TX público/privado, ACK.
 - Interface exercitada automaticamente em terminal emulado 40x24 e 80x25:
   menu, abertura de canais, envio, contactos, privada, ACK e saída.
-- Não houve ensaio RF com uma Heltec física nem execução em Windows.
+- V0.2: nove testes automatizados, incluindo escrita de canais e de um
+  contacto, leitura de confirmação e recusa de conflitos/slots ocupados
+  com a biblioteca real em pseudo-terminal. A V0.1 teve teste físico pelo
+  utilizador em Windows; as funcionalidades novas ainda não foram
+  testadas numa Heltec física.
 - Sem arquivo em disco: últimas 200 mensagens por conversa na RAM.
-- Não implementa ainda login em repetidores/rooms, importação de
-  contactos, bloqueios, configurações avançadas, telemetria, BLE ou TCP.
+- Não implementa ainda login em repetidores/rooms, cartões de
+  contactos assinados antigos, edição/remoção, bloqueios, configurações avançadas, telemetria, BLE ou TCP.
 - Não é recomendada a execução simultânea com outro cliente conectado
   ao rádio, pois a leitura da fila de mensagens é consumptiva.
 
@@ -141,8 +212,8 @@ Teste de interface opcional (Linux): instalar pexpect e pyte, depois
 
 ## Próximas fases
 
-1. V0.1: validar os portos série e comunicação numa Heltec física.
-2. V0.2: arquivo local e melhores ecrãs de conversas, bloqueios.
+1. V0.1: comunicação USB e privadas na Heltec física (validado).
+2. V0.2: criação/adesão a canais e adição de contactos (a testar no rádio).
 3. V0.3: telemetria, descoberta e gestão de nós.
 4. Variante Raspberry Pi ligada a TV CRT / terminal físico Minitel.
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""MeshTerm V0.1 — terminal BBS para MeshCore Companion USB."""
+"""MeshTerm V0.2 — terminal BBS para MeshCore Companion USB."""
 import argparse
 import asyncio
 from collections import defaultdict, deque
@@ -10,8 +10,10 @@ import sys
 import time
 import textwrap
 import unicodedata
+from channel_tools import (hashtag, named_channel, channel_uri, contact_uri,
+                           contact_record, choose_slot, hex_key, PUBLIC_KEY)
 
-VERSION = "0.1"
+VERSION = "0.2"
 LIMIT = 140  # limite conservador em bytes UTF-8
 HISTORY = 200
 TYPES = {0: "Outro", 1: "Chat", 2: "Repeater", 3: "Room", 4: "Sensor"}
@@ -335,6 +337,76 @@ class Radio:
                 self.s.status = "Erro de leitura USB. F5 para actualizar."
                 await asyncio.sleep(2)
 
+    async def _read_slot(self, index):
+        payload = self.check(await self.mc.commands.get_channel(index), self.E.CHANNEL_INFO)
+        name, secret = payload.get("channel_name"), payload.get("channel_secret")
+        if payload.get("channel_idx") != index or not isinstance(name, str) or not isinstance(secret, bytes) or len(secret) != 16:
+            raise RuntimeError("Resposta de canal invalida; nada alterado.")
+        return name, secret
+
+    async def add_channel(self, name, secret):
+        if not self.s.connected:
+            raise RuntimeError("Radio desligado.")
+        async with self.lock:
+            if not self.s.connected:
+                raise RuntimeError("Radio desligado.")
+            n = self.s.device.get("max_channels")
+            if not isinstance(n,int) or not 1 <= n <= 256:
+                raise RuntimeError("Limite de canais desconhecido; F5.")
+            # Ler todos os slots frescos antes de escrever. Falhar em caso de
+            # resposta ausente ou ambigua, sem assumir que um slot esta livre.
+            slots = {}
+            for i in range(n):
+                slots[i] = await self._read_slot(i)
+            index, write = choose_slot(slots,name,secret)
+            if write:
+                # Ultima verificacao, sem outros comandos deste cliente no meio.
+                if await self._read_slot(index) != ("",bytes(16)):
+                    raise RuntimeError("Posicao deixou de estar livre.")
+                self.check(await self.mc.commands.set_channel(index,name,secret), self.E.OK)
+                if await self._read_slot(index) != (name,secret):
+                    raise RuntimeError("Escrita nao confirmada; F5 antes de repetir.")
+                # Um slot reutilizado nao pode herdar historico/rascunho antigo.
+                key=("ch",index)
+                self.s.history.pop(key,None)
+                self.s.unread.pop(key,None)
+                self.s.drafts.pop(key,None)
+            self.s.channels[index] = name
+            self.s.known_channels.add(index)
+            return index,write
+
+    async def channel_secret(self,index):
+        if not self.s.connected:
+            raise RuntimeError("Radio desligado.")
+        async with self.lock:
+            name,secret=await self._read_slot(index)
+            if not name or not any(secret):
+                raise RuntimeError("Canal indisponivel ou chave nula.")
+            return name,secret
+
+    async def add_chat_contact(self,name,key):
+        record=contact_record(name,key)
+        if not self.s.connected:
+            raise RuntimeError("Radio desligado.")
+        async with self.lock:
+            if not self.s.connected:
+                raise RuntimeError("Radio desligado.")
+            fresh=self.check(await self.mc.commands.get_contacts(),self.E.CONTACTS)
+            self.s.contacts=fresh
+            if key == self.s.identity:
+                raise ValueError("Nao podes adicionar o proprio no.")
+            if any(k != key and k.startswith(key[:12]) for k in fresh):
+                raise ValueError("Prefixo de chave ambiguo.")
+            if key in fresh:
+                if fresh[key].get("type") != 1:
+                    raise ValueError("Contacto existente nao e Companion.")
+                return key[:12],False
+            self.check(await self.mc.commands.add_contact(record),self.E.OK)
+            self.s.contacts=self.check(await self.mc.commands.get_contacts(),self.E.CONTACTS)
+            if key not in self.s.contacts or self.s.contacts[key].get("type") != 1:
+                raise RuntimeError("Contacto nao confirmado; F5.")
+            return key[:12],True
+
     async def send(self, key, text):
         if not valid_text(text) or not self.s.can_send(key):
             raise RuntimeError("Destino ou texto invalido")
@@ -366,7 +438,7 @@ class Demo:
         self.s.identify({"name": "BBS-DEMO", "public_key": "00"*32,
                          "radio_freq": 869.525, "radio_bw": 62.5, "radio_sf": 8, "radio_cr": 8,
                          "tx_power": 20})
-        self.s.device = {"model": "Heltec V3 (simulada)", "ver": "DEMO"}
+        self.s.device = {"model": "Heltec V3 (simulada)", "ver": "DEMO", "max_channels": 8}
         self.s.battery = 3980
         self.s.connected = True
         self.s.contacts = {
@@ -375,6 +447,9 @@ class Demo:
             "c3d4e5f6a1b2"+"33"*26: {"adv_name": "REPETIDOR", "type": 2},
             "d4e5f6a1b2c3"+"44"*26: {"adv_name": "METEO-EXT", "type": 4},
         }
+        self.demo_slots = {i:("",bytes(16)) for i in range(8)}
+        self.demo_slots[0]=("Public",PUBLIC_KEY)
+        self.demo_slots[1]=hashtag("#teste")
         self.s.channels = {0: "Public", 1: "#teste"}
         self.s.known_channels = set(self.s.channels)
         self.s.receive("ch", {"channel_idx": 0, "text": "ESTACAO-BASE: Boas, rede operacional!",
@@ -389,6 +464,33 @@ class Demo:
     async def poll(self):
         while self.s.connected:
             await asyncio.sleep(1)
+
+    async def add_channel(self,name,secret):
+        index,write=choose_slot(self.demo_slots,name,secret)
+        if write:
+            self.demo_slots[index]=(name,secret)
+        self.s.channels[index]=name
+        self.s.known_channels.add(index)
+        return index,write
+
+    async def channel_secret(self,index):
+        name,secret=self.demo_slots[index]
+        if not name:
+            raise RuntimeError("Canal indisponivel.")
+        return name,secret
+
+    async def add_chat_contact(self,name,key):
+        record=contact_record(name,key)
+        if key == self.s.identity:
+            raise ValueError("Nao podes adicionar o proprio no.")
+        if any(k != key and k.startswith(key[:12]) for k in self.s.contacts):
+            raise ValueError("Prefixo de chave ambiguo.")
+        if key in self.s.contacts:
+            if self.s.contacts[key].get("type") != 1:
+                raise ValueError("Contacto existente nao e Companion.")
+            return key[:12],False
+        self.s.contacts[key]=record
+        return key[:12],True
 
     async def send(self, key, text):
         if not valid_text(text) or not self.s.can_send(key):
@@ -430,6 +532,11 @@ class BBS:
         self.x0 = 0
         self.confirm_quit = False
         self.notice = ""
+        self.form_kind = ""
+        self.form_step = 0
+        self.form_values = []
+        self.form_text = ""
+        self.share = None
         self.setup_theme()
 
     def setup_theme(self):
@@ -464,6 +571,9 @@ class BBS:
         self.line(y, text, attr, max(0, (self.width - cells(text))//2))
 
     def nav(self, page):
+        self.form_values = []
+        self.form_text = ""
+        self.share = None
         self.page = page
         self.s.current = None
         self.sel = self.offset = 0
@@ -510,9 +620,11 @@ class BBS:
                 "4 - Ajuda / comandos",
                 "5 - Actualizar / ligar",
                 f"6 - Fosforo: {THEMES[self.theme].upper()}",
-                "0 - Terminar sessao"), 8):
+                "7 - Criar / juntar canal",
+                "8 - Nova conversa / contacto",
+                "0 - Terminar sessao"), 7):
                 self.line(y, t, c.A_BOLD if y == 8 else 0, 2)
-            self.line(h-4, "Selecciona uma opcao [0-6].")
+            self.line(h-4, "Selecciona uma opcao [0-8].")
         elif self.page in ("channels", "contacts"):
             rows = self.s.rows(self.page)
             self.line(6, "CANAIS" if self.page == "channels" else "CONTACTOS", c.A_REVERSE)
@@ -529,7 +641,58 @@ class BBS:
                 # asegurar visibilidade das novas mensagens em ecras de 40 colunas
                 self.line(8+i-self.offset, (">" if i==self.sel else " ")+mark+name,
                           c.A_REVERSE if i==self.sel else 0)
-            self.line(h-4, f"{self.sel+1 if rows else 0}/{len(rows)}  Setas + ENTER; ESC menu")
+            self.line(h-4, "N: novo  K: chave  ENTER: abrir" if self.page=="channels"
+                      else "N: nova conversa  ENTER: abrir")
+        elif self.page == "channel_menu":
+            self.line(6,"CRIAR / JUNTAR CANAL",c.A_REVERSE)
+            for y,line in enumerate(["1 - Juntar / criar #hashtag",
+                "2 - Criar canal privado","3 - Juntar canal privado",
+                "4 - Importar link MeshCore","ESC - Voltar"],8):
+                self.line(y,line)
+            self.line(h-4,"So usa posicoes livres do radio.")
+        elif self.page == "contact_menu":
+            self.line(6,"NOVA CONVERSA",c.A_REVERSE)
+            for y,line in enumerate(["1 - Escolher contacto existente",
+                "2 - Adicionar por chave publica",
+                "3 - Importar link de contacto","ESC - Voltar"],8):
+                self.line(y,line)
+            self.line(h-4,"Abre o chat sem transmitir.")
+        elif self.page == "form":
+            labels = self.form_labels()
+            self.line(6,labels[0],c.A_REVERSE)
+            self.line(8,labels[1][self.form_step],c.A_BOLD)
+            if self.form_kind in ("private_new","private_join"):
+                self.line(10,"Nome e chave partilhados em privado.")
+            elif self.form_kind=="hashtag":
+                self.line(10,"Exemplo: #quinta (nao e privado)")
+            elif self.form_kind in ("channel_link","contact_link"):
+                self.line(10,"Cola o link meshcore://... completo.")
+            elif self.form_kind=="contact_manual":
+                self.line(10,"Chave publica de 64 caracteres hex.")
+            masked = self.form_kind=="private_join" and self.form_step==1 or self.form_kind=="channel_link"
+            shown = "*"*len(self.form_text) if masked else self.form_text
+            tail=shown
+            while cells(tail) > self.width-4:
+                tail=tail[1:]
+            self.line(12,"> "+tail,c.A_BOLD)
+            self.line(13,f"{len(self.form_text)} caracteres")
+            self.line(h-4,"ENTER continua  ESC cancela")
+        elif self.page == "confirm_add":
+            self.line(6,"CONFIRMAR ALTERACAO",c.A_REVERSE)
+            self.line(8,"Canal" if self.form_kind.startswith(("private","channel","hashtag")) else "Contacto")
+            self.draw_text([self.form_values[0],"Adicionar ao radio? S/N",
+                            "Nao transmite mensagens."],9,h-4)
+        elif self.page == "busy_add":
+            self.line(6,"A GUARDAR / LER RADIO",c.A_REVERSE)
+            self.line(8,"Aguarda a resposta da Heltec.")
+        elif self.page == "share":
+            self.line(6,"CHAVE DO CANAL",c.A_REVERSE)
+            if self.share:
+                name,secret=self.share
+                self.line(8,name,c.A_BOLD)
+                self.line(10,secret.hex(),c.A_BOLD)
+                self.line(12,"Partilha apenas com quem autorizas.")
+                self.line(13,"ESC oculta a chave.")
         elif self.page == "chat":
             if self.s.current != self.key:
                 self.nav("home")
@@ -579,7 +742,9 @@ class BBS:
             self.line(6,"AJUDA",c.A_REVERSE)
             self.draw_text(["ESC: menu / voltar", "F1: canais   F2: contactos",
                             "F3: estado   F4: ajuda", "F5: actualiza / liga",
-                            "F6: cor      F10: sair", "Setas + ENTER: abrir conversa.",
+                            "F6: cor      F10: sair", "7/N: criar ou juntar canal.",
+                            "8/N: nova conversa / contacto.",
+                            "K: mostrar chave na lista de canais.", "Setas + ENTER: abrir conversa.",
                             "Escreve a mensagem e usa ENTER.", "PgUp/PgDn: ler historico.",
                             "Canal: aceite pelo radio != entrega.", "Privada: ACK confirma recepcao.",
                             "Sem reenvio automatico. Historico RAM."], 7,h-4)
@@ -645,6 +810,88 @@ class BBS:
             # nao repetir automaticamente; texto fica guardado no rascunho
         self.offset = 0
 
+    def form_labels(self):
+        return {
+            "hashtag":("CANAL HASHTAG",["Nome / #hashtag:"]),
+            "private_new":("CRIAR CANAL PRIVADO",["Nome do canal:"]),
+            "private_join":("JUNTAR CANAL PRIVADO",["Nome do canal:","Chave (32 hex):"]),
+            "channel_link":("LINK DE CANAL",["Link do convite:"]),
+            "contact_manual":("ADICIONAR CONTACTO",["Nome do contacto:","Chave publica (64 hex):"]),
+            "contact_link":("LINK DE CONTACTO",["Link do contacto:"]),
+        }[self.form_kind]
+
+    def idle(self):
+        return not any(t and not t.done() for t in (self.working,self.send_task))
+
+    def start_form(self,kind):
+        if not self.s.connected or not self.idle():
+            self.notice="Liga o radio / aguarda F5."
+            return
+        self.nav("form")
+        self.form_kind=kind
+        self.form_step=0
+
+    def form_enter(self):
+        steps=self.form_labels()[1]
+        if not self.form_text.strip():
+            self.notice="Preenche o campo."
+            return
+        values=self.form_values+[self.form_text]
+        if self.form_step+1<len(steps):
+            self.form_values=values
+            self.form_text=""
+            self.form_step+=1
+            self.notice=""
+            return
+        try:
+            if self.form_kind=="hashtag":
+                result=hashtag(values[0])
+            elif self.form_kind=="private_new":
+                result=named_channel(values[0])
+            elif self.form_kind=="private_join":
+                result=named_channel(values[0],hex_key(values[1],16))
+            elif self.form_kind=="channel_link":
+                result=channel_uri(values[0])
+            elif self.form_kind=="contact_manual":
+                record=contact_record(values[0],values[1])
+                result=(record["adv_name"],record["public_key"])
+            else:
+                result=contact_uri(values[0])
+            self.form_values=list(result)
+            self.form_text=""
+            self.page="confirm_add"
+            self.notice=""
+        except ValueError as exc:
+            self.notice=clean(exc)
+
+    async def save_form(self,kind,values):
+        try:
+            if kind.startswith(("private","channel","hashtag")):
+                index,wrote=await self.radio.add_channel(*values)
+                if kind=="private_new" and wrote:
+                    self.nav("share")
+                    self.share=tuple(values)
+                    self.notice="Canal criado. ESC abre canais."
+                else:
+                    self.open(("ch",index))
+                    self.notice="Canal adicionado." if wrote else "Canal ja configurado."
+            else:
+                prefix,wrote=await self.radio.add_chat_contact(*values)
+                self.open(("dm",prefix))
+                self.notice="Contacto adicionado." if wrote else "Contacto ja existente."
+        except Exception as exc:
+            self.nav("channel_menu" if kind.startswith(("private","channel","hashtag")) else "contact_menu")
+            self.notice="Falha: "+clean(exc)
+
+    async def show_secret(self,index):
+        try:
+            result=await self.radio.channel_secret(index)
+            self.nav("share")
+            self.share=result
+        except Exception as exc:
+            self.nav("channels")
+            self.notice="Falha: "+clean(exc)
+
     def input(self,k):
         c = self.c
         if self.confirm_quit:
@@ -653,7 +900,10 @@ class BBS:
             elif k in ("n","N","\x1b"):
                 self.confirm_quit=False
             return
+        if self.page=="busy_add":
+            return
         if k == c.KEY_F10 or (self.page=="home" and k=="0"):
+            self.share=None
             self.confirm_quit=True
             return
         if k == c.KEY_F5 or (self.page=="home" and k=="5"):
@@ -669,12 +919,58 @@ class BBS:
                 self.nav(page)
                 return
         if k=="\x1b":
+            if self.page=="share":
+                self.nav("channels")
+                return
+            if self.page in ("form","confirm_add"):
+                self.nav("channel_menu" if self.form_kind.startswith(("private","channel","hashtag")) else "contact_menu")
+                return
             self.nav(("channels" if self.key[0]=="ch" else "contacts")
                      if self.page=="chat" and self.key else "home")
             return
         enter = k in ("\n","\r",c.KEY_ENTER)
-        if self.page in ("channels","contacts"):
+        if self.page=="home" and k in ("7","8"):
+            self.nav("channel_menu" if k=="7" else "contact_menu")
+        elif self.page=="channel_menu":
+            kind={"1":"hashtag","2":"private_new","3":"private_join","4":"channel_link"}.get(k)
+            if kind:
+                self.start_form(kind)
+        elif self.page=="contact_menu":
+            if k=="1":
+                self.nav("contacts")
+            elif k in ("2","3"):
+                self.start_form("contact_manual" if k=="2" else "contact_link")
+        elif self.page=="form":
+            if enter:
+                self.form_enter()
+            elif k in (c.KEY_BACKSPACE,"\b","\x7f"):
+                self.form_text=self.form_text[:-1]
+            elif k=="\x15":
+                self.form_text=""
+            elif isinstance(k,str) and k.isprintable() and len(self.form_text)<512:
+                self.form_text+=k
+        elif self.page=="confirm_add":
+            if isinstance(k,str) and k.lower()=="s":
+                if self.idle() and self.s.connected:
+                    values=tuple(self.form_values)
+                    self.form_values=[]
+                    self.page="busy_add"
+                    self.working=asyncio.create_task(self.save_form(self.form_kind,values))
+                else:
+                    self.notice="Radio indisponivel; aguarda."
+            elif isinstance(k,str) and k.lower()=="n":
+                self.nav("channel_menu" if self.form_kind.startswith(("private","channel","hashtag")) else "contact_menu")
+        elif self.page in ("channels","contacts"):
             rows=self.s.rows(self.page)
+            if isinstance(k,str) and k.lower()=="n":
+                self.nav("channel_menu" if self.page=="channels" else "contact_menu")
+                return
+            if isinstance(k,str) and k.lower()=="k" and self.page=="channels" and rows:
+                if self.idle() and self.s.connected:
+                    index=rows[min(self.sel,len(rows)-1)][0][1]
+                    self.page="busy_add"
+                    self.working=asyncio.create_task(self.show_secret(index))
+                return
             if k in (c.KEY_UP,c.KEY_DOWN,c.KEY_PPAGE,c.KEY_NPAGE):
                 delta={c.KEY_UP:-1,c.KEY_DOWN:1,c.KEY_PPAGE:-10,c.KEY_NPAGE:10}[k]
                 self.sel=max(0,min(max(0,len(rows)-1),self.sel+delta))

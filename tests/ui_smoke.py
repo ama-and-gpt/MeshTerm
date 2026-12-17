@@ -34,6 +34,32 @@ for w,h in [(40,24),(80,25)]:
         print(f"\n=== {w}x{h}: OK ===\n{home}\n\n=== CHAT ===\n{dm}")
         c.send("\x1b");read(1.3)
         c.send("\x1b");read(1.3)
+        c.send("7"); menu=read()
+        assert "CRIAR / JUNTAR CANAL" in menu,menu
+        c.send("1"); read()
+        c.send("#meshteste\r"); confirm=read()
+        assert "CONFIRMAR ALTERACAO" in confirm,confirm
+        c.send("s"); new_channel=read(.6)
+        assert "CANAL: #meshteste" in new_channel,new_channel
+        c.send("teste hashtag\r"); tx=read(.8)
+        assert "TX simulada" in tx and "teste hashtag" in tx,tx
+        c.send("\x1b");read(1.3)
+        c.send("n");read()
+        c.send("2");read()
+        c.send("Canal privado\r");read()
+        c.send("s"); share=read(.6)
+        assert "CHAVE DO CANAL" in share,share
+        assert any(len(line.strip())==32 and all(ch in "0123456789abcdef" for ch in line.strip()) for line in share.splitlines()),share
+        c.send("\x1b");read(1.3)
+        c.send("\x1b");read(1.3)
+        c.send("8");read()
+        c.send("2");read()
+        c.send("NOVO NO\r");read()
+        c.send("ab"*32+"\r");read(.7)
+        c.send("s");added=read(.6)
+        assert "PRIVADA: NOVO NO" in added,added
+        c.send("\x1b");read(1.3)
+        c.send("\x1b");read(1.3)
         c.send("0");read()
         c.send("s")
         c.expect(pexpect.EOF,timeout=4)
