@@ -1,0 +1,803 @@
+#!/usr/bin/env python3
+"""MeshTerm V0.1 — terminal BBS para MeshCore Companion USB."""
+import argparse
+import asyncio
+from collections import defaultdict, deque
+from dataclasses import dataclass
+from datetime import datetime
+import logging
+import sys
+import time
+import textwrap
+import unicodedata
+
+VERSION = "0.1"
+LIMIT = 140  # limite conservador em bytes UTF-8
+HISTORY = 200
+TYPES = {0: "Outro", 1: "Chat", 2: "Repeater", 3: "Room", 4: "Sensor"}
+THEMES = ("amber", "green", "white")
+
+
+def clean(value):
+    """Nao permitir que dados remotos introduzam sequencias de controlo."""
+    return "".join(c if c.isprintable() else " " for c in str(value or ""))
+
+
+def cells(s):
+    return sum(0 if unicodedata.combining(c) else 2 if
+               unicodedata.east_asian_width(c) in ("W", "F") else 1 for c in s)
+
+
+def cut(s, width):
+    out = ""
+    for c in s:
+        if cells(out + c) > width:
+            break
+        out += c
+    return out
+
+
+def wrap(s, width):
+    lines = []
+    for line in textwrap.wrap(clean(s), max(1, width), break_long_words=True,
+                              break_on_hyphens=False) or [""]:
+        while cells(line) > width:
+            p = cut(line, width)
+            if not p:
+                p = line[0]
+            lines.append(p)
+            line = line[len(p):]
+        lines.append(line)
+    return lines
+
+
+def ack_code(x):
+    return x.hex() if isinstance(x, bytes) else str(x or "").lower()
+
+
+def valid_text(s):
+    return bool(s.strip()) and len(s.encode("utf-8")) <= LIMIT
+
+
+def stamp(ts=None):
+    try:
+        return datetime.fromtimestamp(ts if ts and ts > 0 else time.time()).strftime("%H:%M")
+    except (ValueError, OverflowError, OSError, TypeError):
+        return "--:--"
+
+
+@dataclass
+class Message:
+    stamp: str
+    sender: str
+    text: str
+    meta: str = ""
+    status: str = ""
+    deadline: float = 0
+
+
+class State:
+    def __init__(self):
+        self.connected = False
+        self.status = "A iniciar..."
+        self.info = {}
+        self.device = {}
+        self.battery = None
+        self.contacts = {}
+        self.channels = {}
+        self.known_channels = set()
+        self.history = defaultdict(lambda: deque(maxlen=HISTORY))
+        self.unread = defaultdict(int)
+        self.drafts = {}
+        self.current = None
+        self.pending_acks = {}
+        self.early_acks = {}
+        self.last_rf = {}
+        self.identity = None
+
+    def identify(self, info):
+        key = info.get("public_key")
+        if self.identity is not None and key != self.identity:
+            self.history.clear()
+            self.unread.clear()
+            self.drafts.clear()
+            self.pending_acks.clear()
+            self.early_acks.clear()
+            self.current = None
+            self.contacts.clear()
+            self.channels.clear()
+            self.known_channels.clear()
+            self.last_rf.clear()
+        self.identity = key
+        self.info = info
+
+    def matches(self, prefix):
+        return [v for k, v in self.contacts.items() if k.startswith(prefix)]
+
+    def contact_name(self, prefix):
+        found = self.matches(prefix)
+        return clean(found[0].get("adv_name") or prefix) if len(found) == 1 else prefix
+
+    def name(self, key):
+        kind, ident = key
+        return clean(self.channels.get(ident, f"Canal {ident}")) if kind == "ch" else self.contact_name(ident)
+
+    def can_send(self, key):
+        if not self.connected:
+            return False
+        kind, ident = key
+        if kind == "ch":
+            return ident in self.known_channels
+        found = self.matches(ident)
+        return len(found) == 1 and found[0].get("type") == 1
+
+    def add(self, key, msg, incoming=True):
+        self.history[key].append(msg)
+        if incoming and self.current != key:
+            self.unread[key] += 1
+
+    def receive(self, kind, data):
+        if kind == "ch":
+            idx = data.get("channel_idx")
+            if not isinstance(idx, int) or not 0 <= idx <= 255:
+                return
+            key = ("ch", idx)
+            self.channels.setdefault(idx, f"Canal {idx}")
+            sender, sep, body = clean(data.get("text")).partition(": ")
+            if not sep:
+                body, sender = sender, "Canal"
+        else:
+            prefix = str(data.get("pubkey_prefix") or "").lower()
+            if len(prefix) != 12 or any(c not in "0123456789abcdef" for c in prefix):
+                return
+            key = ("dm", prefix)
+            sender, body = self.contact_name(prefix), clean(data.get("text"))
+        meta = []
+        path = data.get("path_len")
+        if isinstance(path, int):
+            meta.append("directo" if path == 255 else f"{path} saltos")
+        if isinstance(data.get("SNR"), (int, float)):
+            meta.append(f"SNR {data['SNR']:.1f}")
+        if isinstance(data.get("RSSI"), (int, float)):
+            meta.append(f"RSSI {data['RSSI']:.0f}")
+        self.add(key, Message(stamp(data.get("sender_timestamp")), sender, body, " | ".join(meta)))
+
+    def ack(self, code):
+        if not code:
+            return
+        now = time.monotonic()
+        msg = self.pending_acks.pop(code, None)
+        if msg is not None:
+            msg.status = "ACK recebido"
+        else:
+            self.early_acks[code] = now
+
+    def wait_ack(self, msg, code, timeout):
+        if not code:
+            msg.status = "Aceite; sem codigo ACK"
+            return
+        if code in self.early_acks and time.monotonic() - self.early_acks.pop(code) < 10:
+            msg.status = "ACK recebido"
+        else:
+            msg.status = "A aguardar ACK"
+            msg.deadline = time.monotonic() + min(180, max(5, timeout))
+            self.pending_acks[code] = msg
+
+    def tick(self):
+        now = time.monotonic()
+        for code, msg in list(self.pending_acks.items()):
+            if now >= msg.deadline:
+                msg.status = "Sem ACK (nao confirmado)"
+                del self.pending_acks[code]
+        for code, ts in list(self.early_acks.items()):
+            if now - ts > 10:
+                del self.early_acks[code]
+
+    def rows(self, page):
+        if page == "channels":
+            return [(("ch", i), f"{i:02}  {clean(n)}") for i, n in sorted(self.channels.items())]
+        result = []
+        prefixes = set()
+        for key, contact in sorted(self.contacts.items(),
+                                   key=lambda x: (clean(x[1].get("adv_name")).casefold(), x[0])):
+            prefix = key[:12]
+            if prefix in prefixes:
+                continue
+            prefixes.add(prefix)
+            name = self.contact_name(prefix)
+            typ = TYPES.get(contact.get("type"), "?")
+            if len(self.matches(prefix)) != 1:
+                typ = "Ambiguo"
+            result.append((("dm", prefix), f"{name} [{typ}] {prefix[:6]}"))
+        for kind, prefix in self.history:
+            if kind == "dm" and prefix not in prefixes:
+                result.append((("dm", prefix), f"{prefix} [desconhecido]"))
+        return result
+
+
+class Radio:
+    """Adaptador para meshcore_py 2.3.25. Comandos serializados para nao disputar respostas."""
+    def __init__(self, state, port, baud):
+        self.s = state
+        self.port = port
+        self.baud = baud
+        self.mc = None
+        self.E = None
+        self.lock = asyncio.Lock()
+
+    def check(self, result, *types):
+        if result is None or result.type not in types:
+            reason = getattr(result, "payload", None)
+            if isinstance(reason, dict):
+                reason = reason.get("reason", "resposta inesperada")
+            raise RuntimeError(reason or "sem resposta do radio")
+        return result.payload or {}
+
+    async def connect(self):
+        from meshcore import MeshCore, EventType
+        self.E = EventType
+        await self.close()
+        self.s.status = f"A ligar a {self.port}..."
+        self.mc = await MeshCore.create_serial(self.port, self.baud, default_timeout=3)
+        if self.mc is None:
+            raise RuntimeError("Sem resposta. Confirma firmware Companion USB.")
+        self.mc.auto_update_contacts = False
+
+        async def on_ack(e):
+            self.s.ack(ack_code(e.payload.get("code")))
+
+        async def on_disc(e):
+            self.s.connected = False
+            self.s.status = "USB desligado. F5 para tentar novamente."
+
+        async def on_contact(e):
+            # NEW_CONTACT pode ser apenas candidato, nao contacto guardado.
+            # A lista autoritativa e obtida por get_contacts.
+            self.s.status = "Novo anuncio detectado. F5 actualiza contactos."
+
+        self.mc.subscribe(self.E.ACK, on_ack)
+        self.mc.subscribe(self.E.DISCONNECTED, on_disc)
+        self.mc.subscribe(self.E.NEW_CONTACT, on_contact)
+        # O handshake da biblioteca ja obtem SELF_INFO. Repetir apenas se necessario.
+        info = self.mc.self_info
+        if not info or not info.get("public_key"):
+            info = self.check(await self.mc.commands.send_appstart(), self.E.SELF_INFO)
+        self.s.identify(info)
+        self.s.connected = True
+        await self.refresh()
+
+    async def refresh(self):
+        if not self.mc or not self.s.connected:
+            raise RuntimeError("Radio desligado")
+        self.s.status = "A ler radio / contactos / canais..."
+        warnings = []
+        async with self.lock:
+            if not self.s.connected:
+                return
+            for name, command, event, attr in (
+                    ("radio", self.mc.commands.send_device_query, self.E.DEVICE_INFO, "device"),
+                    ("contactos", self.mc.commands.get_contacts, self.E.CONTACTS, "contacts"),
+                    ("bateria", self.mc.commands.get_bat, self.E.BATTERY, "battery")):
+                try:
+                    value = self.check(await command(), event)
+                    if attr == "battery":
+                        value = value.get("level")
+                    setattr(self.s, attr, value)
+                except Exception:
+                    warnings.append(name)
+            max_ch = self.s.device.get("max_channels", 1)
+            channels = {}
+            answered = set()
+            for i in range(min(256, max(1, int(max_ch)))):
+                if not self.s.connected:
+                    break
+                try:
+                    p = self.check(await self.mc.commands.get_channel(i), self.E.CHANNEL_INFO)
+                    name = clean(p.get("channel_name"))
+                    if name:
+                        channels[i] = name
+                        answered.add(i)
+                except Exception:
+                    if i == 0:
+                        warnings.append("canais")
+            # manter historico de canais ja recebidos, mas so enviar para canais confirmados
+            for kind, idx in self.s.history:
+                if kind == "ch":
+                    channels.setdefault(idx, f"Canal {idx}")
+            self.s.channels = channels
+            self.s.known_channels = answered
+        if self.s.connected:
+            self.s.status = "Ligado." + (" Falha ao ler: " + ", ".join(warnings) if warnings else "")
+
+    async def poll(self):
+        while self.s.connected:
+            try:
+                async with self.lock:
+                    if not self.s.connected:
+                        break
+                    ev = await self.mc.commands.get_msg(timeout=3)
+                if ev is None or ev.type == self.E.ERROR:
+                    self.s.status = "Nao foi possivel consultar a fila; nova tentativa."
+                    await asyncio.sleep(2)
+                elif ev.type == self.E.CONTACT_MSG_RECV:
+                    self.s.receive("dm", ev.payload)
+                    await asyncio.sleep(.08)
+                elif ev.type == self.E.CHANNEL_MSG_RECV:
+                    self.s.receive("ch", ev.payload)
+                    await asyncio.sleep(.08)
+                elif ev.type == self.E.NO_MORE_MSGS:
+                    await asyncio.sleep(1.3)
+                else:
+                    await asyncio.sleep(.15)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                self.s.status = "Erro de leitura USB. F5 para actualizar."
+                await asyncio.sleep(2)
+
+    async def send(self, key, text):
+        if not valid_text(text) or not self.s.can_send(key):
+            raise RuntimeError("Destino ou texto invalido")
+        kind, ident = key
+        async with self.lock:
+            if not self.s.can_send(key):
+                raise RuntimeError("Destino indisponivel")
+            if kind == "ch":
+                self.check(await self.mc.commands.send_chan_msg(ident, text), self.E.OK)
+                return "Aceite pelo radio", "", 0
+            c = self.s.matches(ident)[0]
+            p = self.check(await self.mc.commands.send_msg(c, text), self.E.MSG_SENT)
+            return "Aceite pelo radio", ack_code(p.get("expected_ack")), float(p.get("suggested_timeout", 10000)) / 800
+
+    async def close(self):
+        self.s.connected = False
+        if self.mc:
+            mc, self.mc = self.mc, None
+            await mc.disconnect()
+
+
+class Demo:
+    """Simulacao local: nunca abre a porta USB e nunca transmite RF."""
+    def __init__(self, state):
+        self.s = state
+        self.tasks = set()
+
+    async def connect(self):
+        self.s.identify({"name": "BBS-DEMO", "public_key": "00"*32,
+                         "radio_freq": 869.525, "radio_bw": 62.5, "radio_sf": 8, "radio_cr": 8,
+                         "tx_power": 20})
+        self.s.device = {"model": "Heltec V3 (simulada)", "ver": "DEMO"}
+        self.s.battery = 3980
+        self.s.connected = True
+        self.s.contacts = {
+            "a1b2c3d4e5f6"+"11"*26: {"adv_name": "ESTACAO-BASE", "type": 1},
+            "b2c3d4e5f6a1"+"22"*26: {"adv_name": "QUINTA", "type": 1},
+            "c3d4e5f6a1b2"+"33"*26: {"adv_name": "REPETIDOR", "type": 2},
+            "d4e5f6a1b2c3"+"44"*26: {"adv_name": "METEO-EXT", "type": 4},
+        }
+        self.s.channels = {0: "Public", 1: "#teste"}
+        self.s.known_channels = set(self.s.channels)
+        self.s.receive("ch", {"channel_idx": 0, "text": "ESTACAO-BASE: Boas, rede operacional!",
+                              "SNR": 8.5, "path_len": 1})
+        self.s.receive("dm", {"pubkey_prefix": "b2c3d4e5f6a1", "text": "Ola! Teste de terminal.",
+                              "SNR": 10.0, "path_len": 0})
+        await self.refresh()
+
+    async def refresh(self):
+        self.s.status = "DEMO LOCAL - nenhum pacote RF."
+
+    async def poll(self):
+        while self.s.connected:
+            await asyncio.sleep(1)
+
+    async def send(self, key, text):
+        if not valid_text(text) or not self.s.can_send(key):
+            raise RuntimeError("Destino ou texto invalido")
+        await asyncio.sleep(.3)
+        if key[0] == "ch":
+            return "TX simulada", "", 0
+        code = f"{time.monotonic_ns() & 0xffffffff:08x}"
+
+        async def ack_later():
+            await asyncio.sleep(.75)
+            self.s.ack(code)
+
+        t = asyncio.create_task(ack_later())
+        self.tasks.add(t)
+        t.add_done_callback(self.tasks.discard)
+        return "TX simulada", code, 5
+
+    async def close(self):
+        self.s.connected = False
+        for t in self.tasks:
+            t.cancel()
+        await asyncio.gather(*self.tasks, return_exceptions=True)
+
+
+class BBS:
+    def __init__(self, win, curses, state, radio, args):
+        self.w, self.c, self.s, self.radio, self.args = win, curses, state, radio, args
+        self.page = "home"
+        self.key = None
+        self.sel = 0
+        self.offset = 0
+        self.theme = THEMES.index(args.theme)
+        self.working = None
+        self.poll_task = None
+        self.send_task = None
+        self.running = True
+        self.width = self.height = 0
+        self.x0 = 0
+        self.confirm_quit = False
+        self.notice = ""
+        self.setup_theme()
+
+    def setup_theme(self):
+        c = self.c
+        try:
+            if not c.has_colors():
+                return
+            c.start_color()
+            bg = c.COLOR_BLACK
+            color = (c.COLOR_YELLOW, c.COLOR_GREEN, c.COLOR_WHITE)[self.theme]
+            if self.theme == 0 and c.COLORS >= 256:
+                color = 214
+            c.init_pair(1, color, bg)
+            self.w.bkgd(" ", c.color_pair(1))
+        except c.error:
+            pass
+
+    def line(self, y, text="", attr=0, x=0):
+        if not 0 <= y < self.height or x >= self.width:
+            return
+        s = clean(text)
+        if self.args.ascii:
+            s = "".join(c for c in unicodedata.normalize("NFKD", s) if not unicodedata.combining(c)).encode("ascii", "replace").decode()
+        # deixar a ultima celula livre evita erro em terminais curses pequenos.
+        s = cut(s, max(0, self.width - x - 1))
+        try:
+            self.w.addstr(y, self.x0 + x, s, attr)
+        except self.c.error:
+            pass
+
+    def center(self, y, text, attr=0):
+        self.line(y, text, attr, max(0, (self.width - cells(text))//2))
+
+    def nav(self, page):
+        self.page = page
+        self.s.current = None
+        self.sel = self.offset = 0
+        self.notice = ""
+
+    def open(self, key):
+        self.key = key
+        self.page = "chat"
+        self.s.current = key
+        self.s.unread[key] = 0
+        self.offset = 0
+        self.notice = ""
+
+    def render(self):
+        c = self.c
+        h, w = self.w.getmaxyx()
+        self.height = h
+        self.width = min(w, self.args.columns)
+        self.x0 = max(0, (w-self.width)//2)
+        self.w.erase()
+        if h < 20 or w < 40:
+            self.line(0, "MeshTerm: mínimo 40x20.")
+            self.line(1, "Aumenta o terminal. F10 sai.")
+            self.w.refresh()
+            return
+        rule = "-" * (self.width - 1)
+        title = "M E S H T E R M   /   B B S"
+        self.center(0, title, c.A_BOLD)
+        self.center(1, f"V{VERSION}    MESHCORE USB    {'DEMO' if self.args.demo else 'SERIE'}")
+        self.line(2, rule)
+        conn = "ONLINE" if self.s.connected else "OFFLINE"
+        bat = f"  {self.s.battery/1000:.2f}V" if isinstance(self.s.battery, (int,float)) else ""
+        who = clean(self.s.info.get("name", "---"))
+        self.line(3, f"{conn}  {who}{bat}", c.A_BOLD)
+        self.line(4, rule)
+        if self.page == "home":
+            self.center(6, "MENU PRINCIPAL", c.A_REVERSE)
+            unread_ch = sum(n for k,n in self.s.unread.items() if k[0] == "ch")
+            unread_dm = sum(n for k,n in self.s.unread.items() if k[0] == "dm")
+            for y, t in enumerate((
+                f"1 - Canais / Publico ({unread_ch} por ler)",
+                f"2 - Contactos / Privadas ({unread_dm})",
+                "3 - Estado do terminal",
+                "4 - Ajuda / comandos",
+                "5 - Actualizar / ligar",
+                f"6 - Fosforo: {THEMES[self.theme].upper()}",
+                "0 - Terminar sessao"), 8):
+                self.line(y, t, c.A_BOLD if y == 8 else 0, 2)
+            self.line(h-4, "Selecciona uma opcao [0-6].")
+        elif self.page in ("channels", "contacts"):
+            rows = self.s.rows(self.page)
+            self.line(6, "CANAIS" if self.page == "channels" else "CONTACTOS", c.A_REVERSE)
+            view = max(1,h-12)
+            self.sel = min(self.sel, max(0, len(rows)-1))
+            self.offset = max(0, min(self.offset, self.sel))
+            if self.sel >= self.offset+view:
+                self.offset = self.sel-view+1
+            if not rows:
+                self.line(8, "Nenhum registo. F5 actualiza.")
+            for i,(key,name) in enumerate(rows[self.offset:self.offset+view], self.offset):
+                n = self.s.unread[key]
+                mark = f"*{n} " if n else "   "
+                # asegurar visibilidade das novas mensagens em ecras de 40 colunas
+                self.line(8+i-self.offset, (">" if i==self.sel else " ")+mark+name,
+                          c.A_REVERSE if i==self.sel else 0)
+            self.line(h-4, f"{self.sel+1 if rows else 0}/{len(rows)}  Setas + ENTER; ESC menu")
+        elif self.page == "chat":
+            if self.s.current != self.key:
+                self.nav("home")
+                return
+            self.line(5, ("CANAL: " if self.key[0]=="ch" else "PRIVADA: ")+self.s.name(self.key), c.A_REVERSE)
+            lines = []
+            for msg in self.s.history[self.key]:
+                # mostrar timestamp, origem e estado numa linha compacta
+                lines.extend((x, c.A_BOLD) for x in wrap(f"{msg.stamp} {msg.sender}", self.width-1))
+                lines.extend((x, 0) for x in wrap(msg.text, self.width-1))
+                detail = " / ".join(part for part in (msg.meta, msg.status) if part)
+                if detail:
+                    lines.extend((x, c.A_DIM) for x in wrap(detail, self.width-1))
+                lines.append(("", 0))
+            count = max(1,h-12)
+            self.offset = min(self.offset, max(0,len(lines)-count))
+            end = max(0,len(lines)-self.offset)
+            for y, (line, attr) in enumerate(lines[max(0,end-count):end], 6):
+                self.line(y,line,attr)
+            self.line(h-6, rule)
+            draft = self.s.drafts.get(self.key, "")
+            enabled = self.s.can_send(self.key)
+            self.line(h-5, (f"Mensagem [{len(draft.encode('utf-8'))}/{LIMIT} B]"
+                           if enabled else "Somente leitura / sem destino valido"), c.A_BOLD)
+            tail = draft
+            while cells(tail) > self.width-4:
+                tail = tail[1:]
+            self.line(h-4, "> "+tail, c.A_BOLD)
+            self.line(h-3, "ENTER envia  PgUp/PgDn  ESC volta")
+        elif self.page == "status":
+            self.line(6,"ESTADO DO TERMINAL",c.A_REVERSE)
+            d,i = self.s.device,self.s.info
+            entries = [
+                f"Modelo: {d.get('model','---')}",
+                f"Firmware: {d.get('ver','---')}",
+                f"Porta: {self.args.port or 'DEMO'}",
+                f"Baud: {self.args.baud}",
+                f"Freq: {i.get('radio_freq','---')} MHz",
+                f"BW: {i.get('radio_bw','---')} kHz SF{i.get('radio_sf','?')}",
+                f"CR: {i.get('radio_cr','?')}  TX: {i.get('tx_power','?')} dBm",
+                f"Contactos: {len(self.s.contacts)}  Canais: {len(self.s.known_channels)}",
+                f"Chave: {str(i.get('public_key','---'))[:12]}...",
+                "Estado: "+self.s.status,
+            ]
+            self.draw_text(entries, 7, h-4)
+        elif self.page == "help":
+            self.line(6,"AJUDA",c.A_REVERSE)
+            self.draw_text(["ESC: menu / voltar", "F1: canais   F2: contactos",
+                            "F3: estado   F4: ajuda", "F5: actualiza / liga",
+                            "F6: cor      F10: sair", "Setas + ENTER: abrir conversa.",
+                            "Escreve a mensagem e usa ENTER.", "PgUp/PgDn: ler historico.",
+                            "Canal: aceite pelo radio != entrega.", "Privada: ACK confirma recepcao.",
+                            "Sem reenvio automatico. Historico RAM."], 7,h-4)
+        if self.page != "chat":
+            self.line(h-3, rule)
+        self.line(h-2, self.notice or self.s.status, c.A_BOLD)
+        self.line(h-1, "Sair? S/N" if self.confirm_quit else "ESC MENU | F5 ACT | F6 COR | F10 SAIR")
+        self.w.refresh()
+
+    def draw_text(self, lines, start, end):
+        flat = [part for line in lines for part in wrap(line,self.width-1)]
+        visible = max(0,end-start)
+        self.offset = min(self.offset, max(0,len(flat)-visible))
+        for y, text in enumerate(flat[self.offset:self.offset+visible],start):
+            self.line(y,text)
+
+    async def connect(self):
+        try:
+            if self.poll_task:
+                self.poll_task.cancel()
+                await asyncio.gather(self.poll_task,return_exceptions=True)
+            await self.radio.connect()
+            self.poll_task = asyncio.create_task(self.radio.poll())
+        except Exception as exc:
+            self.s.connected = False
+            self.s.status = "Falha: " + clean(exc)
+            logging.warning("Falha na ligacao: %s", exc)
+            try:
+                await self.radio.close()
+            except Exception:
+                pass
+
+    async def refresh(self):
+        self.notice = ""
+        if self.s.connected:
+            try:
+                await self.radio.refresh()
+            except Exception as exc:
+                self.notice = "Falha: " + clean(exc)
+        else:
+            await self.connect()
+
+    def start_refresh(self):
+        if self.working and not self.working.done():
+            self.notice = "Aguarda a operacao em curso."
+        elif self.send_task and not self.send_task.done():
+            self.notice = "Aguarda o envio."
+        else:
+            self.working = asyncio.create_task(self.refresh())
+
+    async def send(self,key,text):
+        try:
+            status,code,timeout = await self.radio.send(key,text)
+            msg = Message(stamp(), "EU",text,status=status)
+            self.s.add(key,msg,incoming=False)
+            if self.s.drafts.get(key) == text:
+                self.s.drafts[key] = ""
+            if key[0] == "dm":
+                self.s.wait_ack(msg,code,timeout)
+            self.notice = status
+        except Exception as exc:
+            self.notice = "Envio nao confirmado: "+clean(exc)
+            # nao repetir automaticamente; texto fica guardado no rascunho
+        self.offset = 0
+
+    def input(self,k):
+        c = self.c
+        if self.confirm_quit:
+            if isinstance(k,str) and k.lower()=="s":
+                self.running=False
+            elif k in ("n","N","\x1b"):
+                self.confirm_quit=False
+            return
+        if k == c.KEY_F10 or (self.page=="home" and k=="0"):
+            self.confirm_quit=True
+            return
+        if k == c.KEY_F5 or (self.page=="home" and k=="5"):
+            self.start_refresh()
+            return
+        if k == c.KEY_F6 or (self.page=="home" and k=="6"):
+            self.theme=(self.theme+1)%len(THEMES)
+            self.setup_theme()
+            return
+        for page, fkey, num in (("channels",c.KEY_F1,"1"),("contacts",c.KEY_F2,"2"),
+                               ("status",c.KEY_F3,"3"),("help",c.KEY_F4,"4")):
+            if k==fkey or (self.page=="home" and k==num):
+                self.nav(page)
+                return
+        if k=="\x1b":
+            self.nav(("channels" if self.key[0]=="ch" else "contacts")
+                     if self.page=="chat" and self.key else "home")
+            return
+        enter = k in ("\n","\r",c.KEY_ENTER)
+        if self.page in ("channels","contacts"):
+            rows=self.s.rows(self.page)
+            if k in (c.KEY_UP,c.KEY_DOWN,c.KEY_PPAGE,c.KEY_NPAGE):
+                delta={c.KEY_UP:-1,c.KEY_DOWN:1,c.KEY_PPAGE:-10,c.KEY_NPAGE:10}[k]
+                self.sel=max(0,min(max(0,len(rows)-1),self.sel+delta))
+            elif enter and rows:
+                self.open(rows[min(self.sel,len(rows)-1)][0])
+        elif self.page in ("help","status"):
+            if k in (c.KEY_DOWN,c.KEY_NPAGE):
+                self.offset=min(30,self.offset+1)
+            elif k in (c.KEY_UP,c.KEY_PPAGE):
+                self.offset=max(0,self.offset-1)
+        elif self.page=="chat":
+            if k in (c.KEY_UP,c.KEY_PPAGE):
+                self.offset+=1 if k==c.KEY_UP else max(1,self.height-13)
+                return
+            if k in (c.KEY_DOWN,c.KEY_NPAGE):
+                self.offset=max(0,self.offset-(1 if k==c.KEY_DOWN else max(1,self.height-13)))
+                return
+            if self.send_task and not self.send_task.done():
+                return
+            draft=self.s.drafts.get(self.key,"")
+            if enter:
+                if not self.s.can_send(self.key):
+                    self.notice="Destino indisponivel - somente leitura."
+                elif not valid_text(draft):
+                    self.notice="Escreve uma mensagem (max. 140 bytes)."
+                else:
+                    self.notice="A enviar..."
+                    self.send_task=asyncio.create_task(self.send(self.key,draft))
+            elif k in (c.KEY_BACKSPACE,"\b","\x7f"):
+                self.s.drafts[self.key]=draft[:-1]
+            elif k=="\x15":  # Ctrl-U
+                self.s.drafts[self.key]=""
+            elif isinstance(k,str) and k.isprintable() and self.s.can_send(self.key):
+                if len((draft+k).encode("utf-8"))<=LIMIT:
+                    self.s.drafts[self.key]=draft+k
+
+    async def run(self):
+        self.w.keypad(True)
+        self.w.nodelay(True)
+        try:
+            self.c.curs_set(0)
+        except self.c.error:
+            pass
+        self.working=asyncio.create_task(self.connect())
+        try:
+            while self.running:
+                self.s.tick()
+                self.render()
+                for _ in range(32):
+                    try:
+                        k=self.w.get_wch()
+                    except self.c.error:
+                        break
+                    self.input(k)
+                await asyncio.sleep(.06)
+        finally:
+            for task in (self.working,self.send_task,self.poll_task):
+                if task:
+                    task.cancel()
+            await asyncio.gather(*(t for t in (self.working,self.send_task,self.poll_task) if t),
+                                 return_exceptions=True)
+            await self.radio.close()
+
+
+def ports():
+    from serial.tools.list_ports import comports
+    return sorted(comports(),key=lambda p:p.device)
+
+
+def main():
+    parser=argparse.ArgumentParser(description="MeshTerm BBS para MeshCore USB serie")
+    parser.add_argument("--port",help="COM3 ou /dev/ttyUSB0")
+    parser.add_argument("--baud",type=int,default=115200)
+    parser.add_argument("--demo",action="store_true",help="simulacao completamente local")
+    parser.add_argument("--ports",action="store_true",help="lista portas serie")
+    parser.add_argument("--theme",choices=THEMES,default="amber")
+    parser.add_argument("--columns",choices=(40,80),type=int,default=80)
+    parser.add_argument("--ascii",action="store_true",help="substituir caracteres nao ASCII")
+    args=parser.parse_args()
+    if args.baud<=0:
+        parser.error("baud invalido")
+    if args.demo and (args.port or args.ports):
+        parser.error("--demo nao abre USB; nao combinar com --port ou --ports")
+    if not args.demo:
+        try:
+            import meshcore
+            available=ports()
+        except ImportError:
+            parser.exit(1,"Instala primeiro: python -m pip install -r requirements.txt\n")
+        if args.ports:
+            for p in available:
+                print(f"{p.device}: {p.description}")
+            if not available:
+                print("Sem portas serie detectadas.")
+            return
+        if not args.port:
+            if not available:
+                parser.exit(1,"Nenhuma porta detectada. Liga o radio, indica --port ou usa --demo.\n")
+            for i,p in enumerate(available,1):
+                print(f"{i}: {p.device} - {p.description}")
+            try:
+                choice=int(input("Numero da porta: "))
+                if not 1<=choice<=len(available):
+                    raise ValueError
+                args.port=available[choice-1].device
+            except (ValueError,EOFError,KeyboardInterrupt):
+                parser.exit(1,"Seleccao cancelada ou invalida.\n")
+    try:
+        import curses
+    except ImportError:
+        parser.exit(1,"No Windows instala windows-curses: python -m pip install windows-curses\n")
+    # evitar despejar mensagens da biblioteca no ecrã curses
+    logging.disable(logging.CRITICAL)
+    state=State()
+    radio=Demo(state) if args.demo else Radio(state,args.port,args.baud)
+    try:
+        # locks modernos sao ligados ao loop aquando da primeira utilizacao
+        curses.wrapper(lambda win: asyncio.run(BBS(win,curses,state,radio,args).run()))
+    except KeyboardInterrupt:
+        pass
+    except curses.error as exc:
+        parser.exit(1,f"Executa num terminal interactivo (minimo 40x20): {exc}\n")
+
+
+if __name__ == "__main__":
+    main()
