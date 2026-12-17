@@ -1,4 +1,4 @@
-# MeshTerm V0.2
+# MeshTerm V0.3
 
 Cliente MeshCore em modo texto, inspirado nos terminais BBS e Minitel, sem
 ambiente gráfico, pensado para Raspberry Pi, computadores antigos e CRT.
@@ -8,7 +8,7 @@ da biblioteca oficial meshcore_py (não é um terminal de texto AT).
 ## A primeira experiência não necessita de rádio
 
 É necessário Python 3.10 ou superior. Extrair o ZIP e abrir um terminal
-na pasta MeshTerm_V0.2.
+na pasta MeshTerm_V0.3.
 
 Linux / Raspberry Pi (Debian, Raspberry Pi OS):
 ```sh
@@ -76,6 +76,7 @@ O valor predefinido é 115200 baud. É possível especificar outro com --baud.
 - 6 (ou F6): alternar âmbar, verde e branco.
 - 7: criar ou juntar canal.
 - 8: nova conversa / adicionar contacto.
+- 9: backup e ferramentas (exportação, verificação, preferências, anúncio).
 - N dentro das listas de canais/contactos: novo.
 - K na lista de canais: mostrar a chave do canal selecionado (ESC oculta).
 - 0 (ou F10): sair (confirmação S/N).
@@ -143,9 +144,9 @@ escrita, usa F5 para confirmar o estado antes de repetir.
 - Nenhuma destas operações envia uma mensagem automaticamente.
 
 Em canais privados, a chave é comum ao grupo: não a partilhes
-publicamente, nem incluas em capturas de ecrã. O MeshTerm não escreve
-as chaves em ficheiros nem as envia em mensagens. A configuração fica
-no rádio. O código de gestão usa o protocolo Companion documentado:
+publicamente, nem incluas em capturas de ecrã. O MeshTerm não envia chaves em mensagens. A configuração fica
+no rádio, excepto quando o utilizador pede expressamente um backup
+(Menu 9), que inclui as chaves dos canais e opcionalmente a identidade. O código de gestão usa o protocolo Companion documentado:
 https://github.com/meshcore-dev/MeshCore/blob/main/docs/companion_protocol.md
 e https://github.com/meshcore-dev/MeshCore/blob/main/docs/qr_codes.md.
 
@@ -162,6 +163,99 @@ python meshterm.py --port COM8 --columns 80
 Cria #meshteste na Heltec, adiciona o mesmo hashtag ao T-Deck e envia
 uma mensagem de teste de cada lado. Depois experimenta um canal privado.
 Não é preciso regravar o firmware.
+
+## Novidades V0.3 — backups e ferramentas
+
+V0.2 foi considerada estável no teste da bancada do utilizador. A V0.3
+mantém as funcionalidades anteriores e acrescenta Menu 9.
+
+1. **Backup sem chave de identidade:** exporta o nome, chave pública,
+   frequência (kHz), largura de banda (Hz), SF, CR, potência TX, posição,
+   opções de contacto/privacidade, canais (incluindo os segredos dos
+   canais) e contactos. A identidade privada não é pedida ao firmware.
+2. **Backup com identidade privada:** igual, mas pede a chave de 64 bytes
+   ao firmware através de export_private_key, depois de confirmação.
+   Se o firmware recusar, o programa não cria um backup incompleto
+   rotulado como completo. Escolher a opção 1 nesse caso.
+3. **Verificar ficheiro:** lê a estrutura de um JSON oficial, por exemplo
+   o backup que acabaste de criar. Não escreve na Heltec.
+4. **Guardar preferências:** guarda explicitamente as opções de cor,
+   porta, baud, largura do terminal e modo ASCII em
+   meshterm.settings.json, na pasta corrente. A linha de comandos
+   continua a ter prioridade. Demo usa um ficheiro separado.
+5. **Enviar anúncio directo:** depois de confirmação S/N, pede ao rádio
+   um anúncio de um salto (não flood). Nunca transmite automaticamente.
+
+### Ficheiros de backup
+
+Por omissão são gravados na pasta `backups/` na pasta corrente (no modo demo,
+`backups/demo/`). Podes escolher uma pasta diferente:
+
+```cmd
+python meshterm.py --port COM8 --columns 80 --backup-dir D:\MeshBackups
+```
+
+Nunca sobrescreve backups anteriores. Cria dois ficheiros com o nome do nó
+e data/hora (até microssegundos):
+
+- `meshcore_NOME_DATA_HORA.json`: formato da aplicação oficial
+  MeshCore (nome, public_key, private_key opcional, radio_settings,
+  position_settings, other_settings, auto_add_settings quando disponível,
+  channels, contacts). O formato usa chaves em hexadecimal e unidades
+  idênticas às do exportador compatível Meck. A lista de canais é compacta;
+  as posições são locais ao rádio. Rotas de hash de 2 bytes podem ser
+  preservadas; outras são exportadas como rota desconhecida no ficheiro
+  portável, para não inventar um caminho.
+- `meshcore_NOME_DATA_HORA.meshterm.json`: metadados complementares,
+  com modelo, firmware, limites do dispositivo, posições originais dos
+  canais, rotas completas, modo de repetição, modos de telemetria,
+  multi-ACK, configuração de auto-add e tuning quando suportados pelo
+  firmware. Não repete as chaves de canal ou identidade privada.
+  Dados não acessíveis constam como indisponíveis (não são adivinhados).
+  Este ficheiro não é destinado ao Import Config da aplicação oficial.
+
+**ATENÇÃO:** o JSON portável é texto simples, não encriptado, mesmo na opção
+1. Inclui os segredos de canal e as coordenadas conhecidas. A opção 2
+inclui ainda a identidade privada, com a qual outro dispositivo pode
+assumir a mesma identidade. Não anexar estes ficheiros a conversas, nem
+partilhar em público. Guardar os backups numa localização protegida.
+No Linux/Mac o programa cria ficheiros com permissões 0600; no Windows,
+a privacidade depende das permissões da pasta de destino.
+
+A exportação não altera a configuração do rádio. Não inclui o firmware
+binário, memória flash completa, PIN Bluetooth, regiões, passwords de
+repetidores ou histórico da aplicação. As opções adicionais suportadas
+pelo firmware são documentadas no ficheiro complementar.
+
+### Compatibilidade e restauro
+
+O formato principal foi construído com referência ao normalizador de
+backups oficiais e respectivo teste no projecto MeshCore Open, e ao
+exportador compatível Meck:
+
+- https://github.com/zjs81/meshcore-open/blob/dev/lib/services/backup_service.dart
+- https://github.com/zjs81/meshcore-open/blob/dev/test/services/backup_service_test.dart
+- https://github.com/pelgraine/Meck/blob/main/examples/companion_radio/MeckExport.h
+
+O objectivo é que o JSON principal seja aceite pela opção Import Config
+da aplicação MeshCore. Ainda não foi ensaiada a importação nessa
+aplicação ou o restauro numa placa física. Em particular, não se deve
+restaurar uma identidade clonada enquanto o rádio original com essa
+identidade continuar na rede. Testar com um rádio de reserva ou numa
+sessão controlada, com backup próprio anterior.
+
+Nesta V0.3 o MeshTerm valida a estrutura, mas **não restaura directamente
+para a placa**; não altera parâmetros, identidade nem apaga contactos
+ou canais durante a verificação. A primeira verificação pode ser feita
+sem rádio:
+
+```cmd
+python meshterm.py --inspect-backup "backups\ficheiro.json"
+```
+
+A verificação confirma campos e comprimentos básicos: não verifica uma
+assinatura de integridade nem a correspondência criptográfica entre a
+chave privada e a chave pública. Não imprime as chaves.
 
 ## CRT / modo texto
 
@@ -181,7 +275,7 @@ com curses; **não é directamente software Videotex nem um driver DIN
 para Minitel físico**. Essa ligação pode ser desenvolvida depois,
 mantendo o adaptador MeshCore.
 
-## Validação V0.2
+## Validação V0.3
 
 - Python 3.12 em Linux.
 - Testes unitários da recepção, limites UTF-8, identificação de contactos,
@@ -195,8 +289,13 @@ mantendo o adaptador MeshCore.
   contacto, leitura de confirmação e recusa de conflitos/slots ocupados
   com a biblioteca real em pseudo-terminal. A V0.1 teve teste físico pelo
   utilizador em Windows; as funcionalidades novas ainda não foram
-  testadas numa Heltec física.
-- Sem arquivo em disco: últimas 200 mensagens por conversa na RAM.
+  testadas nessa altura numa Heltec física. O utilizador declarou a V0.2 estável.
+- V0.3: onze testes automatizados, incluindo o formato/unidades, exclusão
+  e inclusão explícita da chave privada, bloqueio de exportação pelo
+  firmware, consulta de auto-add/tuning, snapshots e verificação de JSON.
+  Teste da interface nos modos 40×24 e 80×25, incluindo backups,
+  preferências, anúncio e menus V0.2.
+- Sem arquivo de mensagens em disco: últimas 200 mensagens por conversa na RAM.
 - Não implementa ainda login em repetidores/rooms, cartões de
   contactos assinados antigos, edição/remoção, bloqueios, configurações avançadas, telemetria, BLE ou TCP.
 - Não é recomendada a execução simultânea com outro cliente conectado
@@ -208,13 +307,14 @@ python -m unittest discover -s tests -v
 ```
 O teste de integração PTY só se executa em Linux com a dependência instalada.
 Teste de interface opcional (Linux): instalar pexpect e pyte, depois
-`python tests/ui_smoke.py`.
+`python tests/ui_smoke.py` e `python tests/ui_backup.py`.
 
 ## Próximas fases
 
 1. V0.1: comunicação USB e privadas na Heltec física (validado).
 2. V0.2: criação/adesão a canais e adição de contactos (a testar no rádio).
-3. V0.3: telemetria, descoberta e gestão de nós.
-4. Variante Raspberry Pi ligada a TV CRT / terminal físico Minitel.
+3. V0.3: backups, preferências e anúncio manual.
+4. Próxima etapa: restauro controlado, histórico persistente, telemetria e pesquisa.
+5. Variante Raspberry Pi ligada a TV CRT / terminal físico Minitel.
 
 Referência API: https://github.com/meshcore-dev/meshcore_py

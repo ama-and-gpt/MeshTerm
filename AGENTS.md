@@ -3,7 +3,7 @@
 O utilizador prefere discutir a arquitectura e fazer ensaios reais na bancada,
 mantendo a estabilidade de cada versão.
 
-- Base V0.2: Python 3.10+, curses, firmware MeshCore Companion USB,
+- Base V0.3: Python 3.10+, curses, firmware MeshCore Companion USB,
   meshcore 2.3.25, 115200 baud.
 - Preservar modo --demo sem dependência da biblioteca MeshCore; não emite RF.
 - Preservar navegação estilo BBS/Minitel, larguras 40 e 80 colunas,
@@ -26,5 +26,13 @@ mantendo a estabilidade de cada versão.
   chave pública/link. Preservar a leitura de todos os slots e a validação
   de posição vazia antes de escrever. Nunca sobrepor slot 0, contactos
   existentes ou canais ocupados. Chaves privadas nunca devem ser
-  gravadas em ficheiros, logs ou enviadas em mensagens.
+  gravadas em logs ou enviadas em mensagens. Só gravar num backup local
+  quando solicitado explicitamente pelo utilizador, com aviso claro.
 - Usar o firmware reportado (max_channels), não um limite fixo.
+
+- Preservar compatibilidade do JSON de backup oficial e as unidades kHz/Hz.
+- Ler a configuração, contactos e slots frescos; se leitura essencial falhar,
+  não exportar como se estivesse completa. Permitir backup sem identidade.
+- Não enviar backups para a rede, revelar chaves no terminal ou restaurar
+  automaticamente. O modo demo gera apenas arquivos fictícios numa pasta
+  separada. A V0.3 foi testada em protocolo PTY, não na Heltec real.

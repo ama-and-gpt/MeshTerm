@@ -1,3 +1,8 @@
 __pycache__/
 *.pyc
 .venv/
+backups/
+meshterm.settings.json
+meshterm.demo.settings.json
+meshcore_*.json
+DEMO_meshcore_*.json

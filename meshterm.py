@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""MeshTerm V0.2 — terminal BBS para MeshCore Companion USB."""
+"""MeshTerm V0.3 — terminal BBS para MeshCore Companion USB."""
 import argparse
 import asyncio
 from collections import defaultdict, deque
@@ -10,10 +10,14 @@ import sys
 import time
 import textwrap
 import unicodedata
+import json
+import tempfile
+from pathlib import Path
+from backup_tools import build_backup, save_backup, inspect_backup, write_json_exclusive
 from channel_tools import (hashtag, named_channel, channel_uri, contact_uri,
                            contact_record, choose_slot, hex_key, PUBLIC_KEY)
 
-VERSION = "0.2"
+VERSION = "0.3"
 LIMIT = 140  # limite conservador em bytes UTF-8
 HISTORY = 200
 TYPES = {0: "Outro", 1: "Chat", 2: "Repeater", 3: "Room", 4: "Sensor"}
@@ -407,6 +411,56 @@ class Radio:
                 raise RuntimeError("Contacto nao confirmado; F5.")
             return key[:12],True
 
+    async def backup_snapshot(self, include_private=False):
+        if not self.s.connected:
+            raise RuntimeError("Radio desligado.")
+        async with self.lock:
+            if not self.s.connected:
+                raise RuntimeError("Radio desligado.")
+            cmd=self.mc.commands
+            info=self.check(await cmd.send_appstart(),self.E.SELF_INFO)
+            if info.get("public_key")!=self.s.identity:
+                raise RuntimeError("Identidade do radio mudou. Reconecta.")
+            device=self.check(await cmd.send_device_query(),self.E.DEVICE_INFO)
+            contacts=self.check(await cmd.get_contacts(),self.E.CONTACTS)
+            n=device.get("max_channels")
+            if not isinstance(n,int) or not 1<=n<=256:
+                raise RuntimeError("Limite de canais desconhecido.")
+            slots={}
+            for i in range(n):
+                if not self.s.connected:
+                    raise RuntimeError("Radio desligado durante leitura.")
+                slots[i]=await self._read_slot(i)
+            optional={"unavailable":[]}
+            for label,method,event in (
+                    ("autoadd",cmd.get_autoadd_config,self.E.AUTOADD_CONFIG),
+                    ("tuning",cmd.get_tuning,self.E.TUNING_PARAMS)):
+                try:
+                    optional[label]=self.check(await method(),event)
+                except Exception:
+                    optional["unavailable"].append(label)
+            secret=None
+            if include_private:
+                # The firmware may deny this operation. Do not silently
+                # label a backup without the identity as complete.
+                ev=await cmd.export_private_key()
+                if ev is None or ev.type != self.E.PRIVATE_KEY:
+                    raise RuntimeError("Exportacao de identidade bloqueada pelo firmware.")
+                secret=ev.payload.get("private_key")
+                if not isinstance(secret,bytes) or len(secret)!=64:
+                    raise RuntimeError("Resposta de identidade incompleta.")
+            if not self.s.connected:
+                raise RuntimeError("Radio desligado durante leitura.")
+            return build_backup(info,device,contacts,slots,optional,secret)
+
+    async def advertise(self):
+        if not self.s.connected:
+            raise RuntimeError("Radio desligado.")
+        async with self.lock:
+            if not self.s.connected:
+                raise RuntimeError("Radio desligado.")
+            self.check(await self.mc.commands.send_advert(flood=False),self.E.OK)
+
     async def send(self, key, text):
         if not valid_text(text) or not self.s.can_send(key):
             raise RuntimeError("Destino ou texto invalido")
@@ -492,6 +546,22 @@ class Demo:
         self.s.contacts[key]=record
         return key[:12],True
 
+    async def backup_snapshot(self, include_private=False):
+        info=dict(self.s.info,adv_lat=0.0,adv_lon=0.0,manual_add_contacts=False,
+                  adv_loc_policy=0,adv_type=1,max_tx_power=22,multi_acks=0,
+                  telemetry_mode_base=0,telemetry_mode_loc=0,telemetry_mode_env=0)
+        contacts={}
+        for pub,c in self.s.contacts.items():
+            contacts[pub]=dict({"flags":0,"adv_lat":0.0,"adv_lon":0.0,
+                       "last_advert":0,"lastmod":0,"out_path_len":-1,
+                       "out_path_hash_mode":0,"out_path":""},**c)
+        return build_backup(info,self.s.device,contacts,self.demo_slots,
+                            {"autoadd":{"config":30,"max_hops":0},"unavailable":[]},
+                            bytes([0xab])*64 if include_private else None,demo=True)
+
+    async def advertise(self):
+        await asyncio.sleep(.2)
+
     async def send(self, key, text):
         if not valid_text(text) or not self.s.can_send(key):
             raise RuntimeError("Destino ou texto invalido")
@@ -537,6 +607,9 @@ class BBS:
         self.form_values = []
         self.form_text = ""
         self.share = None
+        self.backup_private = False
+        self.backup_summary = []
+        self.backup_result = None
         self.setup_theme()
 
     def setup_theme(self):
@@ -610,7 +683,7 @@ class BBS:
         self.line(3, f"{conn}  {who}{bat}", c.A_BOLD)
         self.line(4, rule)
         if self.page == "home":
-            self.center(6, "MENU PRINCIPAL", c.A_REVERSE)
+            self.center(5 if h==20 else 6, "MENU PRINCIPAL", c.A_REVERSE)
             unread_ch = sum(n for k,n in self.s.unread.items() if k[0] == "ch")
             unread_dm = sum(n for k,n in self.s.unread.items() if k[0] == "dm")
             for y, t in enumerate((
@@ -622,9 +695,10 @@ class BBS:
                 f"6 - Fosforo: {THEMES[self.theme].upper()}",
                 "7 - Criar / juntar canal",
                 "8 - Nova conversa / contacto",
-                "0 - Terminar sessao"), 7):
+                "9 - Backup / ferramentas",
+                "0 - Terminar sessao"), 6 if h==20 else 7):
                 self.line(y, t, c.A_BOLD if y == 8 else 0, 2)
-            self.line(h-4, "Selecciona uma opcao [0-8].")
+            self.line(h-4, "Selecciona uma opcao [0-9].")
         elif self.page in ("channels", "contacts"):
             rows = self.s.rows(self.page)
             self.line(6, "CANAIS" if self.page == "channels" else "CONTACTOS", c.A_REVERSE)
@@ -643,6 +717,42 @@ class BBS:
                           c.A_REVERSE if i==self.sel else 0)
             self.line(h-4, "N: novo  K: chave  ENTER: abrir" if self.page=="channels"
                       else "N: nova conversa  ENTER: abrir")
+        elif self.page == "backup_menu":
+            self.line(6,"BACKUP / FERRAMENTAS",c.A_REVERSE)
+            for y,line in enumerate(["1 - Backup sem chave de identidade",
+                "2 - Backup com identidade privada","3 - Verificar ficheiro de backup",
+                "4 - Guardar preferencias locais","5 - Enviar anuncio directo",
+                "ESC - Voltar"],8):
+                self.line(y,line)
+            self.line(h-4,"Backups ficam no PC, nao na rede.")
+        elif self.page == "backup_confirm":
+            self.line(6,"CONFIRMAR BACKUP",c.A_REVERSE)
+            self.draw_text(["Nome, radio, contactos, canais.",
+                "Inclui SEGREDOS de canais.",
+                "INCLUI CHAVE PRIVADA DE IDENTIDADE." if self.backup_private else "Nao inclui chave privada do no.",
+                "JSON sem palavra-passe.",
+                "Guarda em local seguro.",
+                "Criar backup local? S/N"],8,h-4)
+        elif self.page == "backup_busy":
+            self.line(6,"A LER CONFIGURACAO",c.A_REVERSE)
+            self.line(8,"Aguarda; nao retires o USB.")
+        elif self.page == "backup_result":
+            self.line(6,"RESULTADO DO BACKUP",c.A_REVERSE)
+            self.draw_text(self.backup_summary,8,h-4)
+        elif self.page == "backup_inspect":
+            self.line(6,"VERIFICAR JSON",c.A_REVERSE)
+            self.line(8,"Caminho do ficheiro de backup:")
+            text=self.form_text
+            while cells(text)>self.width-4:
+                text=text[1:]
+            self.line(10,"> "+text,c.A_BOLD)
+            self.line(12,"So verifica; nao altera o radio.")
+            self.line(h-4,"ENTER verifica  ESC cancela")
+        elif self.page == "advert_confirm":
+            self.line(6,"ANUNCIO DIRECTO",c.A_REVERSE)
+            self.draw_text(["Enviar um anuncio do no?",
+                            "Transmite a identidade do radio.",
+                            "Confirmar? S/N"],8,h-4)
         elif self.page == "channel_menu":
             self.line(6,"CRIAR / JUNTAR CANAL",c.A_REVERSE)
             for y,line in enumerate(["1 - Juntar / criar #hashtag",
@@ -744,7 +854,7 @@ class BBS:
                             "F3: estado   F4: ajuda", "F5: actualiza / liga",
                             "F6: cor      F10: sair", "7/N: criar ou juntar canal.",
                             "8/N: nova conversa / contacto.",
-                            "K: mostrar chave na lista de canais.", "Setas + ENTER: abrir conversa.",
+                            "K: mostrar chave na lista de canais.", "9: backup e ferramentas.", "Setas + ENTER: abrir conversa.",
                             "Escreve a mensagem e usa ENTER.", "PgUp/PgDn: ler historico.",
                             "Canal: aceite pelo radio != entrega.", "Privada: ACK confirma recepcao.",
                             "Sem reenvio automatico. Historico RAM."], 7,h-4)
@@ -892,6 +1002,63 @@ class BBS:
             self.nav("channels")
             self.notice="Falha: "+clean(exc)
 
+    async def make_backup(self, include_private):
+        try:
+            official,meta=await self.radio.backup_snapshot(include_private)
+            directory=Path(self.args.backup_dir)
+            if self.args.demo:
+                directory=directory/"demo"
+            main,extra=await asyncio.to_thread(save_backup,directory,official,meta)
+            self.backup_result=main
+            self.backup_summary=["Backup criado:",str(main),
+                                 f"Canais: {len(official['channels'])} / Contactos: {len(official['contacts'])}",
+                                 "Identidade privada: "+("SIM" if "private_key" in official else "NAO"),
+                                 "Metadados: "+("guardados" if extra else "falha; JSON principal guardado"),
+                                 "IMPORTANTE: JSON sem encriptacao."]
+            if meta["optional"]["unavailable"]:
+                self.backup_summary.append("Omitido: "+", ".join(meta["optional"]["unavailable"]))
+            self.nav("backup_result")
+        except Exception as exc:
+            self.nav("backup_menu")
+            self.notice="Falha: "+clean(exc)
+            # Avoid dumping any private key from payload or debug logs.
+
+    def verify_file(self):
+        try:
+            result=inspect_backup(self.form_text.strip().strip('"'))
+            self.backup_summary=["Estrutura MeshCore reconhecida.",
+                                 "No: "+result["name"],
+                                 f"Canais: {result['channels']} / Contactos: {result['contacts']}",
+                                 "Radio: "+("SIM" if result["radio"] else "NAO"),
+                                 "Identidade privada: "+("SIM" if result["identity"] else "NAO"),
+                                 "Verificacao local; nao restaurado."]
+            self.nav("backup_result")
+        except Exception:
+            self.notice="JSON invalido ou inacessivel."
+
+    def save_preferences(self):
+        try:
+            path=prefs_file(self.args.demo)
+            value={"theme":THEMES[self.theme],"columns":self.args.columns,
+                   "port":self.args.port,"baud":self.args.baud,"ascii":self.args.ascii}
+            # settings only; no identities or channel keys
+            with tempfile.TemporaryDirectory(dir=path.parent,prefix=".meshterm-prefs-") as d:
+                tmp=Path(d)/"settings.json"
+                write_json_exclusive(tmp,value)
+                tmp.replace(path)
+            self.notice="Preferencias guardadas."
+        except Exception:
+            self.notice="Falha ao guardar preferencias."
+
+    async def do_advert(self):
+        try:
+            await self.radio.advertise()
+            self.nav("backup_menu")
+            self.notice="Anuncio aceite." if not self.args.demo else "Anuncio simulado."
+        except Exception as exc:
+            self.nav("backup_menu")
+            self.notice="Falha: "+clean(exc)
+
     def input(self,k):
         c = self.c
         if self.confirm_quit:
@@ -900,7 +1067,7 @@ class BBS:
             elif k in ("n","N","\x1b"):
                 self.confirm_quit=False
             return
-        if self.page=="busy_add":
+        if self.page in ("busy_add","backup_busy"):
             return
         if k == c.KEY_F10 or (self.page=="home" and k=="0"):
             self.share=None
@@ -919,6 +1086,9 @@ class BBS:
                 self.nav(page)
                 return
         if k=="\x1b":
+            if self.page in ("backup_confirm","backup_result","backup_inspect","advert_confirm"):
+                self.nav("backup_menu")
+                return
             if self.page=="share":
                 self.nav("channels")
                 return
@@ -929,8 +1099,52 @@ class BBS:
                      if self.page=="chat" and self.key else "home")
             return
         enter = k in ("\n","\r",c.KEY_ENTER)
-        if self.page=="home" and k in ("7","8"):
-            self.nav("channel_menu" if k=="7" else "contact_menu")
+        if self.page=="home" and k in ("7","8","9"):
+            self.nav({"7":"channel_menu","8":"contact_menu","9":"backup_menu"}[k])
+        elif self.page=="backup_menu":
+            if k in ("1","2"):
+                if not self.idle() or not self.s.connected:
+                    self.notice="Liga o radio / aguarda F5."
+                else:
+                    self.backup_private=k=="2"
+                    self.nav("backup_confirm")
+            elif k=="3":
+                self.nav("backup_inspect")
+                if self.backup_result:
+                    self.form_text=str(self.backup_result)
+            elif k=="4":
+                self.save_preferences()
+            elif k=="5":
+                if self.idle() and self.s.connected:
+                    self.nav("advert_confirm")
+                else:
+                    self.notice="Liga o radio / aguarda F5."
+        elif self.page=="backup_confirm":
+            if k in ("s","S") and self.idle() and self.s.connected:
+                self.page="backup_busy"
+                self.working=asyncio.create_task(self.make_backup(self.backup_private))
+            elif k in ("n","N"):
+                self.nav("backup_menu")
+        elif self.page=="advert_confirm":
+            if k in ("s","S") and self.idle() and self.s.connected:
+                self.page="backup_busy"
+                self.working=asyncio.create_task(self.do_advert())
+            elif k in ("n","N"):
+                self.nav("backup_menu")
+        elif self.page=="backup_inspect":
+            if enter:
+                self.verify_file()
+            elif k in (c.KEY_BACKSPACE,"\b","\x7f"):
+                self.form_text=self.form_text[:-1]
+            elif k=="\x15":
+                self.form_text=""
+            elif isinstance(k,str) and k.isprintable() and len(self.form_text)<1024:
+                self.form_text+=k
+        elif self.page=="backup_result":
+            if k in (c.KEY_DOWN,c.KEY_NPAGE):
+                self.offset=min(100,self.offset+1)
+            elif k in (c.KEY_UP,c.KEY_PPAGE):
+                self.offset=max(0,self.offset-1)
         elif self.page=="channel_menu":
             kind={"1":"hashtag","2":"private_new","3":"private_join","4":"channel_link"}.get(k)
             if kind:
@@ -1040,16 +1254,55 @@ def ports():
     return sorted(comports(),key=lambda p:p.device)
 
 
+def prefs_file(demo=False):
+    return Path.cwd()/("meshterm.demo.settings.json" if demo else "meshterm.settings.json")
+
+
+def apply_prefs(args):
+    try:
+        stored=json.loads(prefs_file(args.demo).read_text(encoding="utf-8"))
+        if args.theme is None and stored.get("theme") in THEMES:
+            args.theme=stored["theme"]
+        if args.columns is None and stored.get("columns") in (40,80):
+            args.columns=stored["columns"]
+        if not args.demo and not args.ports and args.port is None and isinstance(stored.get("port"),str):
+            args.port=stored["port"]
+        if args.baud is None and isinstance(stored.get("baud"),int) and stored["baud"]>0:
+            args.baud=stored["baud"]
+        if args.ascii is None:
+            args.ascii=stored.get("ascii") is True
+    except (OSError,ValueError,TypeError,AttributeError):
+        pass
+    args.theme=args.theme or "amber"
+    args.columns=args.columns or 80
+    args.baud=115200 if args.baud is None else args.baud
+    args.ascii=bool(args.ascii)
+
+
 def main():
     parser=argparse.ArgumentParser(description="MeshTerm BBS para MeshCore USB serie")
     parser.add_argument("--port",help="COM3 ou /dev/ttyUSB0")
-    parser.add_argument("--baud",type=int,default=115200)
+    parser.add_argument("--baud",type=int)
     parser.add_argument("--demo",action="store_true",help="simulacao completamente local")
     parser.add_argument("--ports",action="store_true",help="lista portas serie")
-    parser.add_argument("--theme",choices=THEMES,default="amber")
-    parser.add_argument("--columns",choices=(40,80),type=int,default=80)
-    parser.add_argument("--ascii",action="store_true",help="substituir caracteres nao ASCII")
+    parser.add_argument("--theme",choices=THEMES)
+    parser.add_argument("--columns",choices=(40,80),type=int)
+    parser.add_argument("--ascii",action="store_true",default=None,help="substituir caracteres nao ASCII")
+    parser.add_argument("--unicode",dest="ascii",action="store_false",default=None,help="conservar unicode")
+    parser.add_argument("--backup-dir",default="backups",help="pasta local dos backups")
+    parser.add_argument("--inspect-backup",help="verifica JSON sem abrir o radio")
     args=parser.parse_args()
+    if args.inspect_backup:
+        try:
+            result=inspect_backup(args.inspect_backup)
+            print("Backup MeshCore: estrutura reconhecida")
+            print("No:",clean(result["name"]))
+            print("Canais:",result["channels"],"Contactos:",result["contacts"])
+            print("Radio:",result["radio"],"| Identidade privada:",result["identity"])
+        except Exception:
+            parser.exit(1,"Backup invalido ou inacessivel. Nenhum dado escrito.\n")
+        return
+    apply_prefs(args)
     if args.baud<=0:
         parser.error("baud invalido")
     if args.demo and (args.port or args.ports):

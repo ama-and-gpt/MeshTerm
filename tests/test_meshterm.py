@@ -4,12 +4,15 @@ import os
 import struct
 import sys
 import time
+import tempfile
+import json
 import unittest
 from pathlib import Path
 from collections import deque
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from meshterm import State, Radio, Demo, Message, valid_text, clean, wrap, cells
 from channel_tools import hashtag, named_channel, channel_uri, contact_uri, choose_slot, PUBLIC_KEY
+from backup_tools import build_backup, save_backup, inspect_backup, official_path
 
 class StateTests(unittest.TestCase):
     def test_receive_and_unread(self):
@@ -77,6 +80,34 @@ class ManagementTests(unittest.TestCase):
         self.assertEqual(len(key),16)
         self.assertNotEqual(key,named_channel("Quinta")[1])
 
+class BackupTests(unittest.IsolatedAsyncioTestCase):
+    async def test_export_files(self):
+        state=State()
+        radio=Demo(state)
+        await radio.connect()
+        with tempfile.TemporaryDirectory() as d:
+            official,meta=await radio.backup_snapshot(False)
+            self.assertNotIn("private_key",official)
+            self.assertEqual(official["radio_settings"]["frequency"],869525)
+            self.assertEqual(official["radio_settings"]["bandwidth"],62500)
+            self.assertEqual(official["channels"][0]["secret"],PUBLIC_KEY.hex())
+            main,extra=save_backup(d,official,meta)
+            self.assertTrue(main.name.startswith("DEMO_"))
+            self.assertEqual(inspect_backup(main)["channels"],2)
+            self.assertFalse(inspect_backup(main)["identity"])
+            self.assertEqual(json.loads(extra.read_text())["slot_mapping"][2]["slot"],2)
+            official,meta=await radio.backup_snapshot(True)
+            main,extra=save_backup(d,official,meta)
+            self.assertEqual(len(json.loads(main.read_text())["private_key"]),128)
+            self.assertTrue(inspect_backup(main)["identity"])
+            self.assertNotIn("private_key",json.loads(extra.read_text()))
+        await radio.close()
+    def test_path(self):
+        self.assertEqual(official_path({"out_path_len":2,"out_path_hash_mode":1,"out_path":"aabbccdd"}),"aabb,ccdd")
+        self.assertIsNone(official_path({"out_path_len":2,"out_path_hash_mode":0,"out_path":"aabb"}))
+        self.assertIsNone(official_path({"out_path_len":-1}))
+        self.assertEqual(official_path({"out_path_len":0}),"")
+
 class DemoTests(unittest.IsolatedAsyncioTestCase):
     async def test_demo(self):
         s=State()
@@ -116,6 +147,7 @@ class SerialTests(unittest.IsolatedAsyncioTestCase):
         channels={0:(b"Public",PUBLIC_KEY),1:(b"",bytes(16)),2:(b"guardado",b"g"*16),3:(b"",bytes(16))}
         contacts={key:bytes([1,0,255])+bytes(64)+b"BASE".ljust(32,b"\0")+
                   struct.pack("<IiiI",int(time.time()),0,0,int(time.time()))}
+        private_allowed=[True]
         pending=deque([
             bytes([17,32,0,0,0,1,0])+struct.pack("<I",int(time.time()))+b"BASE: teste canal",
             bytes([16,40,0,0])+prefix+bytes([0,0])+struct.pack("<I",int(time.time()))+b"teste privado",
@@ -139,7 +171,7 @@ class SerialTests(unittest.IsolatedAsyncioTestCase):
                 frames.append(data)
                 op=data[0]
                 if op==1:
-                    send(bytes([5,1,20,22])+bytes(32)+bytes(8)+bytes(4)+
+                    send(bytes([5,1,20,22])+bytes([0x42])*32+bytes(8)+bytes(4)+
                          struct.pack("<IIBB",869525,62500,8,8)+b"TEST-RADIO")
                 elif op==22:
                     send(bytes([13,10,10,4])+bytes(4)+b"2026-12-17".ljust(12,b"\0")+
@@ -162,6 +194,14 @@ class SerialTests(unittest.IsolatedAsyncioTestCase):
                     new_key=data[1:33]
                     assert new_key not in contacts
                     contacts[new_key]=data[33:]+struct.pack("<I",int(time.time()))
+                    send(b"\x00")
+                elif op==59:
+                    send(bytes([25,30,4]))
+                elif op==43:
+                    send(bytes([23])+struct.pack("<II",100,120))
+                elif op==23:
+                    send(b"\x0e"+bytes([0x35])*64 if private_allowed[0] else b"\x0f")
+                elif op==7:
                     send(b"\x00")
                 elif op==10:
                     send(pending.popleft() if pending else b"\x0a")
@@ -216,6 +256,26 @@ class SerialTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await r.add_chat_contact("T-DECK",new_key),(new_key[:12],True))
             self.assertTrue(s.can_send(("dm",new_key[:12])))
             self.assertEqual(await r.add_chat_contact("T-DECK",new_key),(new_key[:12],False))
+            self.assertEqual(len([f for f in frames if f[0]==9]),1)
+            official,meta=await r.backup_snapshot(False)
+            self.assertNotIn("private_key",official)
+            self.assertEqual(official["public_key"],"42"*32)
+            self.assertEqual(official["radio_settings"]["frequency"],869525)
+            self.assertEqual(official["radio_settings"]["bandwidth"],62500)
+            self.assertEqual(official["auto_add_settings"]["auto_add_max_hops"],4)
+            self.assertEqual(meta["optional"]["tuning"]["airtime_factor"],120)
+            self.assertEqual(len(official["channels"]),4)
+            self.assertEqual(len(official["contacts"]),2)
+            self.assertEqual(len([f for f in frames if f[0]==23]),0)
+            full,meta=await r.backup_snapshot(True)
+            self.assertEqual(full["private_key"],"35"*64)
+            self.assertEqual(len([f for f in frames if f[0]==23]),1)
+            private_allowed[0]=False
+            with self.assertRaises(RuntimeError):
+                await r.backup_snapshot(True)
+            await r.advertise()
+            self.assertTrue(any(f==b"\x07" for f in frames))
+            self.assertEqual(len([f for f in frames if f[0]==32]),2)
             self.assertEqual(len([f for f in frames if f[0]==9]),1)
         finally:
             if poll:
