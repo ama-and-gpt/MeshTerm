@@ -48,3 +48,10 @@ mantendo a estabilidade de cada versão.
   Conservar estados do histórico no formato V0.4 e traduzir ao mostrar.
   Não quebrar a preferência antiga, nem modificar outras opções ao
   guardar apenas a língua. Preservar funcionamento em Windows e Linux.
+
+## Repository maintenance
+- Do not commit any backup JSON, channel secrets, identities, SQLite history,
+  user logs, local settings or credentials. The broad JSON ignore is intentional.
+  Only explicitly add synthetic test fixtures after checking their contents.
+- v0.1–v1.0 are reconstructed release snapshots; keep their tags unchanged.
+- The V1.0 program source is unchanged in the repository-preparation commit.
