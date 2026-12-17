@@ -36,3 +36,9 @@ mantendo a estabilidade de cada versão.
 - Não enviar backups para a rede, revelar chaves no terminal ou restaurar
   automaticamente. O modo demo gera apenas arquivos fictícios numa pasta
   separada. A V0.3 foi testada em protocolo PTY, não na Heltec real.
+- V0.4: restauro selectivo e configuração RF exigem confirmação explícita,
+  planeamento com leituras frescas e backup local prévio a qualquer escrita.
+  Não substituir contactos/canais, nem importar a identidade privada.
+  Confirmar a configuração na releitura; em falhas, admitir alterações
+  parciais. O histórico SQLite não inclui segredos de canal nem identidade
+  privada; separar por identidade do rádio e hash do canal.

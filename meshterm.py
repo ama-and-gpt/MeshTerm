@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""MeshTerm V0.3 — terminal BBS para MeshCore Companion USB."""
+"""MeshTerm V0.4 — terminal BBS para MeshCore Companion USB."""
 import argparse
 import asyncio
 from collections import defaultdict, deque
@@ -12,12 +12,15 @@ import textwrap
 import unicodedata
 import json
 import tempfile
+import math
+from history_store import HistoryStore, channel_token
+from restore_tools import read_document, plan_restore, current_rf, parse_rf_fields, validate_rf, change_count
 from pathlib import Path
 from backup_tools import build_backup, save_backup, inspect_backup, write_json_exclusive
 from channel_tools import (hashtag, named_channel, channel_uri, contact_uri,
                            contact_record, choose_slot, hex_key, PUBLIC_KEY)
 
-VERSION = "0.3"
+VERSION = "0.4"
 LIMIT = 140  # limite conservador em bytes UTF-8
 HISTORY = 200
 TYPES = {0: "Outro", 1: "Chat", 2: "Repeater", 3: "Room", 4: "Sensor"}
@@ -67,7 +70,7 @@ def valid_text(s):
 
 def stamp(ts=None):
     try:
-        return datetime.fromtimestamp(ts if ts and ts > 0 else time.time()).strftime("%H:%M")
+        return datetime.fromtimestamp(ts if ts and ts > 0 else time.time()).strftime("%d/%m %H:%M")
     except (ValueError, OverflowError, OSError, TypeError):
         return "--:--"
 
@@ -80,10 +83,11 @@ class Message:
     meta: str = ""
     status: str = ""
     deadline: float = 0
+    storage_id: int = None
 
 
 class State:
-    def __init__(self):
+    def __init__(self,store=None):
         self.connected = False
         self.status = "A iniciar..."
         self.info = {}
@@ -100,6 +104,10 @@ class State:
         self.early_acks = {}
         self.last_rf = {}
         self.identity = None
+        self.store = store
+        self.history_error = False
+        self.channel_tokens = {}
+        self.loaded_tokens = set()
 
     def identify(self, info):
         key = info.get("public_key")
@@ -114,8 +122,59 @@ class State:
             self.channels.clear()
             self.known_channels.clear()
             self.last_rf.clear()
+            self.channel_tokens.clear()
+            self.loaded_tokens.clear()
         self.identity = key
         self.info = info
+        if self.store and self.identity:
+            try:
+                for token in self.store.dm_tokens(self.identity):
+                    self.load_history(("dm",token[3:]),token)
+            except Exception:
+                self.history_error=True
+
+    def load_history(self,key,token):
+        if not self.store or not token or token in self.loaded_tokens:
+            return
+        try:
+            rows=self.store.load(self.identity,token)
+            for rowid,ts,sender,text,meta,status in rows:
+                if status=="A aguardar ACK":
+                    status="Sem ACK (sessao anterior)"
+                self.history[key].append(Message(ts,sender,text,meta,status,storage_id=rowid))
+            self.loaded_tokens.add(token)
+        except Exception:
+            self.history_error=True
+
+    def configure_channel(self,index,name,secret):
+        token=channel_token(name,secret)
+        old=self.channel_tokens.get(index)
+        key=("ch",index)
+        if old!=token:
+            if old:
+                self.loaded_tokens.discard(old)
+            if old or key in self.history:
+                if self.current==key:
+                    self.current=None
+                # A local slot can be reused. Never attribute old messages
+                # or a draft to the new channel.
+                self.history.pop(key,None)
+                self.unread.pop(key,None)
+                self.drafts.pop(key,None)
+            if token:
+                self.channel_tokens[index]=token
+                self.loaded_tokens.discard(token)
+                if self.identity:
+                    self.load_history(key,token)
+            else:
+                self.channel_tokens.pop(index,None)
+
+    def history_update(self,msg):
+        if self.store and msg.storage_id is not None:
+            try:
+                self.store.update(msg.storage_id,msg.status)
+            except Exception:
+                self.history_error=True
 
     def matches(self, prefix):
         return [v for k, v in self.contacts.items() if k.startswith(prefix)]
@@ -139,6 +198,14 @@ class State:
 
     def add(self, key, msg, incoming=True):
         self.history[key].append(msg)
+        if self.store and self.identity:
+            token=self.channel_tokens.get(key[1]) if key[0]=="ch" else "dm:"+key[1]
+            if token:
+                try:
+                    msg.storage_id=self.store.append(self.identity,token,msg)
+                    self.loaded_tokens.add(token)
+                except Exception:
+                    self.history_error=True
         if incoming and self.current != key:
             self.unread[key] += 1
 
@@ -175,12 +242,14 @@ class State:
         msg = self.pending_acks.pop(code, None)
         if msg is not None:
             msg.status = "ACK recebido"
+            self.history_update(msg)
         else:
             self.early_acks[code] = now
 
     def wait_ack(self, msg, code, timeout):
         if not code:
             msg.status = "Aceite; sem codigo ACK"
+            self.history_update(msg)
             return
         if code in self.early_acks and time.monotonic() - self.early_acks.pop(code) < 10:
             msg.status = "ACK recebido"
@@ -188,12 +257,14 @@ class State:
             msg.status = "A aguardar ACK"
             msg.deadline = time.monotonic() + min(180, max(5, timeout))
             self.pending_acks[code] = msg
+        self.history_update(msg)
 
     def tick(self):
         now = time.monotonic()
         for code, msg in list(self.pending_acks.items()):
             if now >= msg.deadline:
                 msg.status = "Sem ACK (nao confirmado)"
+                self.history_update(msg)
                 del self.pending_acks[code]
         for code, ts in list(self.early_acks.items()):
             if now - ts > 10:
@@ -280,6 +351,10 @@ class Radio:
         async with self.lock:
             if not self.s.connected:
                 return
+            try:
+                self.s.identify(self.check(await self.mc.commands.send_appstart(),self.E.SELF_INFO))
+            except Exception:
+                warnings.append("RF")
             for name, command, event, attr in (
                     ("radio", self.mc.commands.send_device_query, self.E.DEVICE_INFO, "device"),
                     ("contactos", self.mc.commands.get_contacts, self.E.CONTACTS, "contacts"),
@@ -303,7 +378,9 @@ class Radio:
                     if name:
                         channels[i] = name
                         answered.add(i)
+                    self.s.configure_channel(i,p.get("channel_name",""),p.get("channel_secret"))
                 except Exception:
+                    self.s.configure_channel(i,"",None)
                     if i == 0:
                         warnings.append("canais")
             # manter historico de canais ja recebidos, mas so enviar para canais confirmados
@@ -376,6 +453,7 @@ class Radio:
                 self.s.unread.pop(key,None)
                 self.s.drafts.pop(key,None)
             self.s.channels[index] = name
+            self.s.configure_channel(index,name,secret)
             self.s.known_channels.add(index)
             return index,write
 
@@ -412,46 +490,103 @@ class Radio:
             return key[:12],True
 
     async def backup_snapshot(self, include_private=False):
+        async with self.lock:
+            return build_backup(*(await self._capture_locked(include_private)))
+
+    async def _capture_locked(self,include_private=False):
         if not self.s.connected:
             raise RuntimeError("Radio desligado.")
-        async with self.lock:
-            if not self.s.connected:
-                raise RuntimeError("Radio desligado.")
-            cmd=self.mc.commands
-            info=self.check(await cmd.send_appstart(),self.E.SELF_INFO)
-            if info.get("public_key")!=self.s.identity:
-                raise RuntimeError("Identidade do radio mudou. Reconecta.")
-            device=self.check(await cmd.send_device_query(),self.E.DEVICE_INFO)
-            contacts=self.check(await cmd.get_contacts(),self.E.CONTACTS)
-            n=device.get("max_channels")
-            if not isinstance(n,int) or not 1<=n<=256:
-                raise RuntimeError("Limite de canais desconhecido.")
-            slots={}
-            for i in range(n):
-                if not self.s.connected:
-                    raise RuntimeError("Radio desligado durante leitura.")
-                slots[i]=await self._read_slot(i)
-            optional={"unavailable":[]}
-            for label,method,event in (
-                    ("autoadd",cmd.get_autoadd_config,self.E.AUTOADD_CONFIG),
-                    ("tuning",cmd.get_tuning,self.E.TUNING_PARAMS)):
-                try:
-                    optional[label]=self.check(await method(),event)
-                except Exception:
-                    optional["unavailable"].append(label)
-            secret=None
-            if include_private:
-                # The firmware may deny this operation. Do not silently
-                # label a backup without the identity as complete.
-                ev=await cmd.export_private_key()
-                if ev is None or ev.type != self.E.PRIVATE_KEY:
-                    raise RuntimeError("Exportacao de identidade bloqueada pelo firmware.")
-                secret=ev.payload.get("private_key")
-                if not isinstance(secret,bytes) or len(secret)!=64:
-                    raise RuntimeError("Resposta de identidade incompleta.")
+        cmd=self.mc.commands
+        info=self.check(await cmd.send_appstart(),self.E.SELF_INFO)
+        if info.get("public_key")!=self.s.identity:
+            raise RuntimeError("Identidade do radio mudou. Reconecta.")
+        device=self.check(await cmd.send_device_query(),self.E.DEVICE_INFO)
+        contacts=self.check(await cmd.get_contacts(),self.E.CONTACTS)
+        n=device.get("max_channels")
+        if not isinstance(n,int) or not 1<=n<=256:
+            raise RuntimeError("Limite de canais desconhecido.")
+        slots={}
+        for i in range(n):
             if not self.s.connected:
                 raise RuntimeError("Radio desligado durante leitura.")
-            return build_backup(info,device,contacts,slots,optional,secret)
+            slots[i]=await self._read_slot(i)
+        optional={"unavailable":[]}
+        for label,method,event in (
+                ("autoadd",cmd.get_autoadd_config,self.E.AUTOADD_CONFIG),
+                ("tuning",cmd.get_tuning,self.E.TUNING_PARAMS)):
+            try:
+                optional[label]=self.check(await method(),event)
+            except Exception:
+                optional["unavailable"].append(label)
+        secret=None
+        if include_private:
+            # The firmware may deny this operation. Do not silently
+            # label a backup without the identity as complete.
+            ev=await cmd.export_private_key()
+            if ev is None or ev.type != self.E.PRIVATE_KEY:
+                raise RuntimeError("Exportacao de identidade bloqueada pelo firmware.")
+            secret=ev.payload.get("private_key")
+            if not isinstance(secret,bytes) or len(secret)!=64:
+                raise RuntimeError("Resposta de identidade incompleta.")
+        if not self.s.connected:
+            raise RuntimeError("Radio desligado durante leitura.")
+        return info,device,contacts,slots,optional,secret
+
+
+    async def apply_restore(self,doc,selected,directory):
+        self.last_safety_backup=None
+        async with self.lock:
+            capture=await self._capture_locked()
+            info,device,contacts,slots,_,_=capture
+            plan=plan_restore(doc,selected,info,device,contacts,slots)
+            if not change_count(plan):
+                return {"backup":None,"changed":0,"skipped":plan["skipped"]}
+            official,meta=build_backup(*capture)
+            main,extra=await asyncio.to_thread(save_backup,directory,official,meta)
+            self.last_safety_backup=main
+            if extra is None:
+                raise RuntimeError("Metadados de seguranca nao guardados.")
+            cmd=self.mc.commands
+            try:
+                for i,n,k in plan["channels"]:
+                    if not self.s.connected or await self._read_slot(i)!=("",bytes(16)):
+                        raise RuntimeError("Posicao deixou de estar livre.")
+                    self.check(await cmd.set_channel(i,n,k),self.E.OK)
+                    if await self._read_slot(i)!=(n,k):
+                        raise RuntimeError("Canal nao confirmado.")
+                    self.s.configure_channel(i,n,k)
+                    self.s.channels[i]=n
+                    self.s.known_channels.add(i)
+                for record in plan["contacts"]:
+                    fresh=self.check(await cmd.get_contacts(),self.E.CONTACTS)
+                    pub=record["public_key"]
+                    if any(k.startswith(pub[:12]) for k in fresh) or len(fresh)>=device["max_contacts"]:
+                        raise RuntimeError("Lista de contactos mudou; F5.")
+                    self.check(await cmd.add_contact(record),self.E.OK)
+                    self.s.contacts=self.check(await cmd.get_contacts(),self.E.CONTACTS)
+                    if pub not in self.s.contacts or self.s.contacts[pub].get("type")!=record["type"]:
+                        raise RuntimeError("Contacto nao confirmado.")
+                if plan["name"] is not None:
+                    self.check(await cmd.set_name(plan["name"]),self.E.OK)
+                if plan["position"] is not None:
+                    self.check(await cmd.set_coords(*plan["position"]),self.E.OK)
+                if plan["radio"] is not None:
+                    r=plan["radio"]
+                    if any(r[k]!=current_rf(info)[k] for k in ("frequency","bandwidth","spreading_factor","coding_rate")):
+                        self.check(await cmd.set_radio(math.nextafter(r["frequency"]/1000,math.inf),
+                            math.nextafter(r["bandwidth"]/1000,math.inf),r["spreading_factor"],r["coding_rate"]),self.E.OK)
+                    if r["tx_power"]!=info["tx_power"]:
+                        self.check(await cmd.set_tx_power(r["tx_power"]),self.E.OK)
+                after=self.check(await cmd.send_appstart(),self.E.SELF_INFO)
+                self.s.identify(after)
+                if (after["public_key"]!=info["public_key"] or
+                    plan["radio"] is not None and current_rf(after)!=plan["radio"] or
+                    plan["name"] is not None and after["name"]!=plan["name"] or
+                    plan["position"] is not None and (round(after["adv_lat"],6),round(after["adv_lon"],6))!=plan["position"]):
+                    raise RuntimeError("Configuracao nao confirmada na releitura.")
+            except Exception as exc:
+                raise RuntimeError("Alteracao possivelmente parcial. F5. "+str(exc)) from exc
+            return {"backup":main,"changed":change_count(plan),"skipped":plan["skipped"]}
 
     async def advertise(self):
         if not self.s.connected:
@@ -491,8 +626,8 @@ class Demo:
     async def connect(self):
         self.s.identify({"name": "BBS-DEMO", "public_key": "00"*32,
                          "radio_freq": 869.525, "radio_bw": 62.5, "radio_sf": 8, "radio_cr": 8,
-                         "tx_power": 20})
-        self.s.device = {"model": "Heltec V3 (simulada)", "ver": "DEMO", "max_channels": 8}
+                         "tx_power": 20,"max_tx_power":22,"adv_lat":0.0,"adv_lon":0.0})
+        self.s.device = {"model": "Heltec V3 (simulada)", "ver": "DEMO", "max_channels": 8,"max_contacts":100}
         self.s.battery = 3980
         self.s.connected = True
         self.s.contacts = {
@@ -506,6 +641,8 @@ class Demo:
         self.demo_slots[1]=hashtag("#teste")
         self.s.channels = {0: "Public", 1: "#teste"}
         self.s.known_channels = set(self.s.channels)
+        for i,(name,secret) in self.demo_slots.items():
+            self.s.configure_channel(i,name,secret)
         self.s.receive("ch", {"channel_idx": 0, "text": "ESTACAO-BASE: Boas, rede operacional!",
                               "SNR": 8.5, "path_len": 1})
         self.s.receive("dm", {"pubkey_prefix": "b2c3d4e5f6a1", "text": "Ola! Teste de terminal.",
@@ -524,6 +661,7 @@ class Demo:
         if write:
             self.demo_slots[index]=(name,secret)
         self.s.channels[index]=name
+        self.s.configure_channel(index,name,secret)
         self.s.known_channels.add(index)
         return index,write
 
@@ -547,7 +685,7 @@ class Demo:
         return key[:12],True
 
     async def backup_snapshot(self, include_private=False):
-        info=dict(self.s.info,adv_lat=0.0,adv_lon=0.0,manual_add_contacts=False,
+        info=dict(self.s.info,manual_add_contacts=False,
                   adv_loc_policy=0,adv_type=1,max_tx_power=22,multi_acks=0,
                   telemetry_mode_base=0,telemetry_mode_loc=0,telemetry_mode_env=0)
         contacts={}
@@ -558,6 +696,33 @@ class Demo:
         return build_backup(info,self.s.device,contacts,self.demo_slots,
                             {"autoadd":{"config":30,"max_hops":0},"unavailable":[]},
                             bytes([0xab])*64 if include_private else None,demo=True)
+
+    async def apply_restore(self,doc,selected,directory):
+        self.last_safety_backup=None
+        plan=plan_restore(doc,selected,self.s.info,self.s.device,self.s.contacts,self.demo_slots)
+        if not change_count(plan):
+            return {"backup":None,"changed":0,"skipped":plan["skipped"]}
+        official,meta=await self.backup_snapshot(False)
+        main,extra=save_backup(directory,official,meta)
+        self.last_safety_backup=main
+        if extra is None:
+            raise RuntimeError("Metadados de seguranca nao guardados.")
+        for i,n,k in plan["channels"]:
+            self.demo_slots[i]=(n,k)
+            self.s.configure_channel(i,n,k)
+            self.s.channels[i]=n
+            self.s.known_channels.add(i)
+        for record in plan["contacts"]:
+            self.s.contacts[record["public_key"]]=dict(record,lastmod=0)
+        if plan["name"] is not None:
+            self.s.info["name"]=plan["name"]
+        if plan["position"] is not None:
+            self.s.info["adv_lat"],self.s.info["adv_lon"]=plan["position"]
+        if plan["radio"] is not None:
+            r=plan["radio"]
+            self.s.info.update(radio_freq=r["frequency"]/1000,radio_bw=r["bandwidth"]/1000,
+                               radio_sf=r["spreading_factor"],radio_cr=r["coding_rate"],tx_power=r["tx_power"])
+        return {"backup":main,"changed":change_count(plan),"skipped":plan["skipped"]}
 
     async def advertise(self):
         await asyncio.sleep(.2)
@@ -610,6 +775,11 @@ class BBS:
         self.backup_private = False
         self.backup_summary = []
         self.backup_result = None
+        self.restore_doc = None
+        self.restore_selected = set()
+        self.rf_fields = []
+        self.rf_index = 0
+        self.rf_pending = None
         self.setup_theme()
 
     def setup_theme(self):
@@ -644,6 +814,8 @@ class BBS:
         self.line(y, text, attr, max(0, (self.width - cells(text))//2))
 
     def nav(self, page):
+        if page not in ("restore_file","restore_select","restore_confirm","backup_busy"):
+            self.restore_doc=None
         self.form_values = []
         self.form_text = ""
         self.share = None
@@ -722,7 +894,8 @@ class BBS:
             for y,line in enumerate(["1 - Backup sem chave de identidade",
                 "2 - Backup com identidade privada","3 - Verificar ficheiro de backup",
                 "4 - Guardar preferencias locais","5 - Enviar anuncio directo",
-                "ESC - Voltar"],8):
+                "6 - Restauro selectivo","7 - Configuracao RF",
+                "ESC - Voltar"],7):
                 self.line(y,line)
             self.line(h-4,"Backups ficam no PC, nao na rede.")
         elif self.page == "backup_confirm":
@@ -734,10 +907,10 @@ class BBS:
                 "Guarda em local seguro.",
                 "Criar backup local? S/N"],8,h-4)
         elif self.page == "backup_busy":
-            self.line(6,"A LER CONFIGURACAO",c.A_REVERSE)
+            self.line(6,"A PROCESSAR CONFIGURACAO",c.A_REVERSE)
             self.line(8,"Aguarda; nao retires o USB.")
         elif self.page == "backup_result":
-            self.line(6,"RESULTADO DO BACKUP",c.A_REVERSE)
+            self.line(6,"RESULTADO DO BACKUP / RESTAURO",c.A_REVERSE)
             self.draw_text(self.backup_summary,8,h-4)
         elif self.page == "backup_inspect":
             self.line(6,"VERIFICAR JSON",c.A_REVERSE)
@@ -748,6 +921,47 @@ class BBS:
             self.line(10,"> "+text,c.A_BOLD)
             self.line(12,"So verifica; nao altera o radio.")
             self.line(h-4,"ENTER verifica  ESC cancela")
+        elif self.page == "restore_file":
+            self.line(6,"RESTAURO SELECTIVO",c.A_REVERSE)
+            self.line(8,"Caminho do JSON MeshCore:")
+            tail=self.form_text
+            while cells(tail)>self.width-4:
+                tail=tail[1:]
+            self.line(10,"> "+tail,c.A_BOLD)
+            self.line(12,"CTRL-U limpa o campo.")
+            self.line(h-4,"ENTER abre  ESC cancela")
+        elif self.page == "restore_select":
+            self.line(6,"ESCOLHER O QUE RESTAURAR",c.A_REVERSE)
+            self.line(7,"Origem: "+clean(self.restore_doc.get("name","?")))
+            for y,(section,label,field) in enumerate(self.restore_options(),8):
+                mark="x" if section in self.restore_selected else " "
+                self.line(y,f"{y-7} [{mark}] {label}"+(" (ausente)" if field not in self.restore_doc else ""))
+            self.line(14,"Identidade mantida; so novos canais.")
+            self.line(h-4,"1-5 alterna  ENTER confirma")
+        elif self.page == "restore_confirm":
+            self.line(6,"CONFIRMAR RESTAURO",c.A_REVERSE)
+            self.draw_text([", ".join(label for section,label,_ in self.restore_options() if section in self.restore_selected),
+                            "Backup de seguranca antes da escrita.",
+                            "Canais/contactos: apenas novos.",
+                            "RF/localizacao podem mudar." if self.restore_selected & {"radio","position"} else "Identidade nao sera alterada.",
+                            "Aplicar? S/N"],7,h-4)
+            self.line(h-4,"S - aplicar   N/ESC - cancelar")
+        elif self.page == "rf_edit":
+            self.line(6,"CONFIGURACAO RF",c.A_REVERSE)
+            for i,label in enumerate(("Freq. MHz","BW kHz","SF","CR","TX dBm")):
+                self.line(8+i,(">" if i==self.rf_index else " ")+f"{label:12} {self.rf_fields[i]}",
+                          c.A_REVERSE if i==self.rf_index else 0)
+            self.line(14,"CTRL-U limpa. Setas mudam campo.")
+            self.line(h-4,"ENTER avanca/confirma  ESC cancela")
+        elif self.page == "rf_confirm":
+            self.line(6,"CONFIRMAR CONFIGURACAO RF",c.A_REVERSE)
+            r=self.rf_pending
+            self.draw_text([f"{r['frequency']/1000:g} MHz / {r['bandwidth']/1000:g} kHz",
+                            f"SF{r['spreading_factor']} CR{r['coding_rate']} TX {r['tx_power']} dBm",
+                            "Pode perder ligacao com outros nos.",
+                            "Respeita frequencia/potencia locais.",
+                            "Backup antes de escrever. S/N"],8,h-4)
+            self.line(h-4,"S - aplicar   N/ESC - cancelar")
         elif self.page == "advert_confirm":
             self.line(6,"ANUNCIO DIRECTO",c.A_REVERSE)
             self.draw_text(["Enviar um anuncio do no?",
@@ -845,6 +1059,7 @@ class BBS:
                 f"CR: {i.get('radio_cr','?')}  TX: {i.get('tx_power','?')} dBm",
                 f"Contactos: {len(self.s.contacts)}  Canais: {len(self.s.known_channels)}",
                 f"Chave: {str(i.get('public_key','---'))[:12]}...",
+                "Historico: "+("ERRO" if self.s.history_error else "SQLite" if self.s.store else "RAM"),
                 "Estado: "+self.s.status,
             ]
             self.draw_text(entries, 7, h-4)
@@ -857,10 +1072,10 @@ class BBS:
                             "K: mostrar chave na lista de canais.", "9: backup e ferramentas.", "Setas + ENTER: abrir conversa.",
                             "Escreve a mensagem e usa ENTER.", "PgUp/PgDn: ler historico.",
                             "Canal: aceite pelo radio != entrega.", "Privada: ACK confirma recepcao.",
-                            "Sem reenvio automatico. Historico RAM."], 7,h-4)
+                            "Sem reenvio automatico. Historico local."], 7,h-4)
         if self.page != "chat":
             self.line(h-3, rule)
-        self.line(h-2, self.notice or self.s.status, c.A_BOLD)
+        self.line(h-2, self.notice or ("Historico: erro de acesso ao disco" if self.s.history_error else self.s.status), c.A_BOLD)
         self.line(h-1, "Sair? S/N" if self.confirm_quit else "ESC MENU | F5 ACT | F6 COR | F10 SAIR")
         self.w.refresh()
 
@@ -1036,6 +1251,51 @@ class BBS:
         except Exception:
             self.notice="JSON invalido ou inacessivel."
 
+    @staticmethod
+    def restore_options():
+        return (("radio","Radio RF","radio_settings"),("name","Nome do no","name"),
+                ("position","Localizacao","position_settings"),("channels","Canais","channels"),
+                ("contacts","Contactos","contacts"))
+
+    def open_restore(self):
+        try:
+            self.restore_doc=read_document(self.form_text.strip().strip('"'))
+            self.restore_selected=set()
+            self.nav("restore_select")
+        except Exception:
+            self.notice="JSON invalido ou inacessivel."
+
+    async def apply_job(self,doc,selected):
+        try:
+            directory=Path(self.args.backup_dir)
+            if self.args.demo:
+                directory=directory/"demo"
+            result=await self.radio.apply_restore(doc,selected,directory)
+            self.backup_summary=[f"Alteracoes confirmadas: {result['changed']}",
+                                 f"Entradas ja existentes: {result['skipped']}",
+                                 "Identidade mantida."]
+            if result["backup"]:
+                self.backup_result=result["backup"]
+                self.backup_summary+=["Backup de seguranca:",str(result["backup"])]
+            else:
+                self.backup_summary.append("Sem alteracoes; nao foi necessario backup.")
+        except Exception as exc:
+            self.backup_summary=["Restauro/configuracao interrompido.",clean(exc)]
+            path=getattr(self.radio,"last_safety_backup",None)
+            if path:
+                self.backup_summary+=["Backup de seguranca:",str(path),"F5 actualiza. Pode haver alteracoes parciais."]
+        finally:
+            self.restore_doc=None
+            self.restore_selected.clear()
+            self.nav("backup_result")
+
+    def start_apply(self,doc,selected):
+        if not self.idle() or not self.s.connected:
+            self.notice="Liga o radio / aguarda F5."
+            return
+        self.page="backup_busy"
+        self.working=asyncio.create_task(self.apply_job(doc,set(selected)))
+
     def save_preferences(self):
         try:
             path=prefs_file(self.args.demo)
@@ -1086,7 +1346,8 @@ class BBS:
                 self.nav(page)
                 return
         if k=="\x1b":
-            if self.page in ("backup_confirm","backup_result","backup_inspect","advert_confirm"):
+            if self.page in ("backup_confirm","backup_result","backup_inspect","advert_confirm","restore_file","restore_select","restore_confirm","rf_edit","rf_confirm"):
+                self.restore_doc=None
                 self.nav("backup_menu")
                 return
             if self.page=="share":
@@ -1119,6 +1380,69 @@ class BBS:
                     self.nav("advert_confirm")
                 else:
                     self.notice="Liga o radio / aguarda F5."
+            elif k=="6":
+                if self.idle() and self.s.connected:
+                    self.nav("restore_file")
+                    if self.backup_result:
+                        self.form_text=str(self.backup_result)
+                else:
+                    self.notice="Liga o radio / aguarda F5."
+            elif k=="7":
+                if self.idle() and self.s.connected:
+                    try:
+                        r=current_rf(self.s.info)
+                        self.rf_fields=[f"{r['frequency']/1000:g}",f"{r['bandwidth']/1000:g}",
+                                        str(r["spreading_factor"]),str(r["coding_rate"]),str(r["tx_power"])]
+                        self.rf_index=0
+                        self.nav("rf_edit")
+                    except Exception:
+                        self.notice="Configuracao RF indisponivel."
+                else:
+                    self.notice="Liga o radio / aguarda F5."
+        elif self.page=="restore_select":
+            if isinstance(k,str) and k in "12345" and len(k)==1:
+                section,_,field=self.restore_options()[int(k)-1]
+                if field in self.restore_doc:
+                    if section in self.restore_selected:
+                        self.restore_selected.remove(section)
+                    else:
+                        self.restore_selected.add(section)
+            elif enter:
+                if self.restore_selected:
+                    self.nav("restore_confirm")
+                else:
+                    self.notice="Selecciona pelo menos uma secao."
+        elif self.page=="restore_confirm":
+            if k in ("s","S"):
+                self.start_apply(self.restore_doc,self.restore_selected)
+            elif k in ("n","N"):
+                self.restore_doc=None
+                self.nav("backup_menu")
+        elif self.page=="rf_edit":
+            if k==c.KEY_UP:
+                self.rf_index=max(0,self.rf_index-1)
+            elif k==c.KEY_DOWN:
+                self.rf_index=min(4,self.rf_index+1)
+            elif enter:
+                if self.rf_index<4:
+                    self.rf_index+=1
+                else:
+                    try:
+                        self.rf_pending=validate_rf(parse_rf_fields(self.rf_fields),self.s.info)
+                        self.nav("rf_confirm")
+                    except ValueError as exc:
+                        self.notice=clean(exc)
+            elif k in (c.KEY_BACKSPACE,"\b","\x7f"):
+                self.rf_fields[self.rf_index]=self.rf_fields[self.rf_index][:-1]
+            elif k=="\x15":
+                self.rf_fields[self.rf_index]=""
+            elif isinstance(k,str) and k in "0123456789.," and len(k)==1 and len(self.rf_fields[self.rf_index])<12:
+                self.rf_fields[self.rf_index]+=k
+        elif self.page=="rf_confirm":
+            if k in ("s","S"):
+                self.start_apply({"public_key":self.s.identity,"radio_settings":self.rf_pending},{"radio"})
+            elif k in ("n","N"):
+                self.nav("backup_menu")
         elif self.page=="backup_confirm":
             if k in ("s","S") and self.idle() and self.s.connected:
                 self.page="backup_busy"
@@ -1131,9 +1455,9 @@ class BBS:
                 self.working=asyncio.create_task(self.do_advert())
             elif k in ("n","N"):
                 self.nav("backup_menu")
-        elif self.page=="backup_inspect":
+        elif self.page in ("backup_inspect","restore_file"):
             if enter:
-                self.verify_file()
+                self.open_restore() if self.page=="restore_file" else self.verify_file()
             elif k in (c.KEY_BACKSPACE,"\b","\x7f"):
                 self.form_text=self.form_text[:-1]
             elif k=="\x15":
@@ -1291,6 +1615,9 @@ def main():
     parser.add_argument("--unicode",dest="ascii",action="store_false",default=None,help="conservar unicode")
     parser.add_argument("--backup-dir",default="backups",help="pasta local dos backups")
     parser.add_argument("--inspect-backup",help="verifica JSON sem abrir o radio")
+    parser.add_argument("--history-file",help="ficheiro SQLite do historico local")
+    parser.add_argument("--no-history",action="store_true",help="nao carregar nem guardar mensagens")
+
     args=parser.parse_args()
     if args.inspect_backup:
         try:
@@ -1337,7 +1664,18 @@ def main():
         parser.exit(1,"No Windows instala windows-curses: python -m pip install windows-curses\n")
     # evitar despejar mensagens da biblioteca no ecrã curses
     logging.disable(logging.CRITICAL)
-    state=State()
+    store=None
+    history_error=False
+    if not args.no_history and (not args.demo or args.history_file):
+        try:
+            path=Path(args.history_file or "meshterm_history.sqlite3")
+            if args.demo:
+                path=path.with_name("demo_"+path.name)
+            store=HistoryStore(path)
+        except Exception:
+            history_error=True
+    state=State(store)
+    state.history_error=history_error
     radio=Demo(state) if args.demo else Radio(state,args.port,args.baud)
     try:
         # locks modernos sao ligados ao loop aquando da primeira utilizacao
@@ -1346,6 +1684,9 @@ def main():
         pass
     except curses.error as exc:
         parser.exit(1,f"Executa num terminal interactivo (minimo 40x20): {exc}\n")
+    finally:
+        if store:
+            store.close()
 
 
 if __name__ == "__main__":

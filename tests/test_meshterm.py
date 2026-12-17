@@ -148,6 +148,9 @@ class SerialTests(unittest.IsolatedAsyncioTestCase):
         contacts={key:bytes([1,0,255])+bytes(64)+b"BASE".ljust(32,b"\0")+
                   struct.pack("<IiiI",int(time.time()),0,0,int(time.time()))}
         private_allowed=[True]
+        rf=[869525,62500,8,8,20]
+        name=[b"TEST-RADIO"]
+        pos=[0,0]
         pending=deque([
             bytes([17,32,0,0,0,1,0])+struct.pack("<I",int(time.time()))+b"BASE: teste canal",
             bytes([16,40,0,0])+prefix+bytes([0,0])+struct.pack("<I",int(time.time()))+b"teste privado",
@@ -171,8 +174,20 @@ class SerialTests(unittest.IsolatedAsyncioTestCase):
                 frames.append(data)
                 op=data[0]
                 if op==1:
-                    send(bytes([5,1,20,22])+bytes([0x42])*32+bytes(8)+bytes(4)+
-                         struct.pack("<IIBB",869525,62500,8,8)+b"TEST-RADIO")
+                    send(bytes([5,1,rf[4],22])+bytes([0x42])*32+struct.pack("<ii",*pos)+bytes(4)+
+                         struct.pack("<IIBB",*rf[:4])+name[0])
+                elif op==11:
+                    rf[:4]=struct.unpack("<IIBB",data[1:11])
+                    send(b"\x00")
+                elif op==12:
+                    rf[4]=int.from_bytes(data[1:5],"little")
+                    send(b"\x00")
+                elif op==8:
+                    name[0]=data[1:]
+                    send(b"\x00")
+                elif op==14:
+                    pos[:]=struct.unpack("<ii",data[1:9])
+                    send(b"\x00")
                 elif op==22:
                     send(bytes([13,10,10,4])+bytes(4)+b"2026-12-17".ljust(12,b"\0")+
                          b"Heltec V3 emulada".ljust(40,b"\0")+b"1.0".ljust(20,b"\0")+bytes(2))
@@ -184,8 +199,8 @@ class SerialTests(unittest.IsolatedAsyncioTestCase):
                 elif op==20:
                     send(b"\x0c"+struct.pack("<HII",3980,1,100))
                 elif op==31:
-                    name,secret=channels[data[1]]
-                    send(bytes([18,data[1]])+name.ljust(32,b"\0")+secret)
+                    ch_name,secret=channels[data[1]]
+                    send(bytes([18,data[1]])+ch_name.ljust(32,b"\0")+secret)
                 elif op==32:
                     assert data[1]>0 and channels[data[1]]==(b"",bytes(16))
                     channels[data[1]]=(data[2:34].rstrip(b"\0"),data[34:50])
@@ -277,6 +292,37 @@ class SerialTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(any(f==b"\x07" for f in frames))
             self.assertEqual(len([f for f in frames if f[0]==32]),2)
             self.assertEqual(len([f for f in frames if f[0]==9]),1)
+            from tempfile import TemporaryDirectory
+            from pathlib import Path
+            import json
+            import copy
+            doc=copy.deepcopy(official)
+            doc["name"]="RESTORED"
+            doc["radio_settings"].update(frequency=869600,spreading_factor=7,tx_power=18)
+            doc["position_settings"].update(latitude="38.712345",longitude="-9.123456")
+            doc["contacts"].append(dict(doc["contacts"][0],public_key="91"*32,name="NOVO"))
+            with TemporaryDirectory() as d:
+                conflict=copy.deepcopy(doc)
+                conflict["channels"].append({"name":"guardado","secret":"ff"*16})
+                before=len([f for f in frames if f[0] in (8,9,11,12,14,32)])
+                with self.assertRaises(ValueError):
+                    await r.apply_restore(conflict,{"channels","radio"},d)
+                self.assertEqual(len([f for f in frames if f[0] in (8,9,11,12,14,32)]),before)
+                self.assertEqual(list(Path(d).iterdir()),[])
+                result=await r.apply_restore(doc,{"radio","name","position","contacts","channels"},d)
+                self.assertEqual(result["changed"],4)
+                self.assertEqual(rf,[869600,62500,7,8,18])
+                self.assertEqual(name[0],b"RESTORED")
+                self.assertEqual(pos,[38712345,-9123456])
+                self.assertIn(bytes.fromhex("91"*32),contacts)
+                self.assertEqual(s.identity,"42"*32)
+                previous=json.loads(result["backup"].read_text())
+                self.assertEqual(previous["name"],"TEST-RADIO")
+                self.assertEqual(previous["radio_settings"]["frequency"],869525)
+                self.assertNotIn("private_key",previous)
+                self.assertEqual(len(list(Path(d).iterdir())),2)
+                again=await r.apply_restore(doc,{"radio","name","position","channels","contacts"},d)
+                self.assertEqual(again["changed"],0)
         finally:
             if poll:
                 poll.cancel()

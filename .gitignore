@@ -6,3 +6,6 @@ meshterm.settings.json
 meshterm.demo.settings.json
 meshcore_*.json
 DEMO_meshcore_*.json
+
+*.sqlite3
+*.sqlite3-*

@@ -1,4 +1,4 @@
-# MeshTerm V0.3
+# MeshTerm V0.4
 
 Cliente MeshCore em modo texto, inspirado nos terminais BBS e Minitel, sem
 ambiente gráfico, pensado para Raspberry Pi, computadores antigos e CRT.
@@ -8,7 +8,7 @@ da biblioteca oficial meshcore_py (não é um terminal de texto AT).
 ## A primeira experiência não necessita de rádio
 
 É necessário Python 3.10 ou superior. Extrair o ZIP e abrir um terminal
-na pasta MeshTerm_V0.3.
+na pasta MeshTerm_V0.4.
 
 Linux / Raspberry Pi (Debian, Raspberry Pi OS):
 ```sh
@@ -17,8 +17,8 @@ python3 meshterm.py --demo
 
 Windows (PowerShell ou Windows Terminal):
 ```powershell
-py -m pip install windows-curses
-py meshterm.py --demo
+python -m pip install windows-curses
+python meshterm.py --demo
 ```
 
 A simulação não usa USB, Wi-Fi ou LoRa. Pode enviar mensagens fictícias,
@@ -40,7 +40,7 @@ navegar nos contactos e verificar os ACK simulados.
 ### Windows
 
 ```powershell
-py -m venv .venv
+python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe meshterm.py --ports
 .\.venv\Scripts\python.exe meshterm.py --port COM3
@@ -76,7 +76,7 @@ O valor predefinido é 115200 baud. É possível especificar outro com --baud.
 - 6 (ou F6): alternar âmbar, verde e branco.
 - 7: criar ou juntar canal.
 - 8: nova conversa / adicionar contacto.
-- 9: backup e ferramentas (exportação, verificação, preferências, anúncio).
+- 9: backup e ferramentas (inclui restauro selectivo e configuração RF).
 - N dentro das listas de canais/contactos: novo.
 - K na lista de canais: mostrar a chave do canal selecionado (ESC oculta).
 - 0 (ou F10): sair (confirmação S/N).
@@ -244,10 +244,9 @@ restaurar uma identidade clonada enquanto o rádio original com essa
 identidade continuar na rede. Testar com um rádio de reserva ou numa
 sessão controlada, com backup próprio anterior.
 
-Nesta V0.3 o MeshTerm valida a estrutura, mas **não restaura directamente
-para a placa**; não altera parâmetros, identidade nem apaga contactos
-ou canais durante a verificação. A primeira verificação pode ser feita
-sem rádio:
+A verificação de estrutura continua a ser apenas de leitura. Desde a V0.4,
+o restauro selectivo pode ser feito no próprio terminal (ver abaixo).
+A primeira verificação pode ser feita sem rádio:
 
 ```cmd
 python meshterm.py --inspect-backup "backups\ficheiro.json"
@@ -275,7 +274,75 @@ com curses; **não é directamente software Videotex nem um driver DIN
 para Minitel físico**. Essa ligação pode ser desenvolvida depois,
 mantendo o adaptador MeshCore.
 
-## Validação V0.3
+## Novidades V0.4 — restauro selectivo, RF e histórico
+
+A V0.3 criou um backup sem problemas na Heltec V3 do utilizador. Mantém
+essa versão e extrai este ZIP numa pasta nova. No Windows, se já tens
+as dependências instaladas no Python global:
+
+```cmd
+python meshterm.py --port COM8 --columns 80
+```
+
+### 9 > 6 — Restauro selectivo
+
+1. Escolhe o JSON principal (não o ficheiro .meshterm.json). Se acabaste de
+   criar um backup, o caminho fica preenchido. Ctrl-U limpa o campo.
+2. Usa 1 a 5 para escolher as secções: parâmetros RF, nome, localização,
+   canais e contactos. Nenhuma vem seleccionada por defeito.
+3. ENTER e S confirmam. O programa lê novamente o rádio, valida o plano
+   completo e cria um backup de segurança antes da primeira alteração.
+   O backup inclui chaves de canais, mas não a chave privada de identidade.
+4. Adiciona canais e contactos novos, confirma as escritas por releitura
+   e apresenta o resultado. Reaplicar os mesmos dados não duplica entradas.
+
+Entradas existentes são preservadas; um conflito de canal ou falta de
+espaço recusa o plano antes de escrever. O slot público 0 nunca é
+sobrescrito e as rotas aprendidas dos novos contactos não são copiadas
+de outra placa. O programa **não importa a identidade privada**, nem
+apaga/substitui canais ou contactos; auto-add, tuning, telemetria e demais
+definições avançadas ainda não são restauradas. Não é uma clonagem integral.
+
+Se a placa se desligar ou rejeitar uma escrita a meio, pode haver uma
+alteração parcial. Não se tenta um rollback automático; o caminho do
+backup de segurança é mostrado e F5 relê o rádio. Para regressar a uma
+configuração RF anterior podes seleccionar RF nesse backup.
+
+### 9 > 7 — Configuração RF
+
+Mostra frequência (MHz), largura de banda (kHz), SF, CR e potência TX
+(dBm) actuais. Usa setas ou ENTER para avançar campos, Ctrl-U para
+limpar, e ENTER no último campo para rever. Aceita ponto ou vírgula nos
+campos decimais. Só escreve após confirmação S, guardando a configuração
+anterior. O programa valida limites numéricos e a potência máxima indicada
+pela placa e bloqueia a passagem entre as famílias 433 e 868/915 MHz.
+Estes limites não garantem compatibilidade com toda a variante de hardware
+nem conformidade legal. Mantém os parâmetros da tua rede e região;
+mudá-los pode impedir a comunicação com os outros nós.
+
+### Histórico local
+
+Por defeito, as últimas 200 mensagens de cada conversa ficam numa base
+SQLite local `meshterm_history.sqlite3`, na pasta de execução. O arquivo
+é separado por identidade pública do rádio; canais são identificados pelo
+nome/chave em hash, não pelo número de slot. Privadas usam o prefixo de
+chave reportado pelo protocolo. O estado de ACK também é guardado e
+mensagens pendentes de uma sessão anterior não são dadas como entregues.
+Não há reenvio automático. Os textos são armazenados **sem encriptação**;
+protege o arquivo. Não é incluído nos backups oficiais, nem contém as
+chaves privadas/PSKs. O estado de leitura e os rascunhos continuam na RAM.
+
+```cmd
+python meshterm.py --port COM8 --no-history
+python meshterm.py --port COM8 --history-file "C:\Codex\meshterm_history.sqlite3"
+```
+
+A primeira opção evita carregar/guardar mensagens, sem apagar um arquivo
+anterior. A segunda permite partilhar o mesmo histórico entre versões
+que suportem esta estrutura. Em --demo, o histórico está desactivado por
+defeito; quando indicado --history-file, usa um nome com prefixo demo_.
+
+## Validação V0.4
 
 - Python 3.12 em Linux.
 - Testes unitários da recepção, limites UTF-8, identificação de contactos,
@@ -295,7 +362,7 @@ mantendo o adaptador MeshCore.
   firmware, consulta de auto-add/tuning, snapshots e verificação de JSON.
   Teste da interface nos modos 40×24 e 80×25, incluindo backups,
   preferências, anúncio e menus V0.2.
-- Sem arquivo de mensagens em disco: últimas 200 mensagens por conversa na RAM.
+- V0.4: treze testes automatizados, incluindo restauro RF/nome/localização/contactos na porta emulada, recusa de conflitos antes de escrever, backup de segurança, merges e histórico persistente. Teste de interface em 40x24 e 80x25. A V0.4 ainda não foi ensaiada numa Heltec física.
 - Não implementa ainda login em repetidores/rooms, cartões de
   contactos assinados antigos, edição/remoção, bloqueios, configurações avançadas, telemetria, BLE ou TCP.
 - Não é recomendada a execução simultânea com outro cliente conectado
@@ -307,14 +374,15 @@ python -m unittest discover -s tests -v
 ```
 O teste de integração PTY só se executa em Linux com a dependência instalada.
 Teste de interface opcional (Linux): instalar pexpect e pyte, depois
-`python tests/ui_smoke.py` e `python tests/ui_backup.py`.
+`python tests/ui_smoke.py`, `python tests/ui_backup.py` e `python tests/ui_restore.py`.
 
 ## Próximas fases
 
 1. V0.1: comunicação USB e privadas na Heltec física (validado).
-2. V0.2: criação/adesão a canais e adição de contactos (a testar no rádio).
+2. V0.2: criação/adesão a canais e adição de contactos (validado pelo utilizador).
 3. V0.3: backups, preferências e anúncio manual.
-4. Próxima etapa: restauro controlado, histórico persistente, telemetria e pesquisa.
-5. Variante Raspberry Pi ligada a TV CRT / terminal físico Minitel.
+4. V0.4: restauro controlado, configuração RF e histórico persistente.
+5. Próxima etapa: telemetria e pesquisa.
+6. Variante Raspberry Pi ligada a TV CRT / terminal físico Minitel.
 
 Referência API: https://github.com/meshcore-dev/meshcore_py
