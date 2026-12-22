@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""MeshTerm V1.0.1 — terminal BBS para MeshCore Companion USB."""
+"""MeshTerm V1.1.0-a3 — terminal BBS para MeshCore Companion USB."""
 import argparse
 import asyncio
 from collections import defaultdict, deque
@@ -15,13 +15,14 @@ import tempfile
 import math
 from language import DEFAULT, LANGUAGES, tr, late, set_language, get_language, display_meta, display_sender
 from history_store import HistoryStore, channel_token
+from message_filters import FilterBook, FilterError, filter_file, MAX_PATTERN, valid_pattern
 from restore_tools import read_document, plan_restore, current_rf, parse_rf_fields, validate_rf, change_count
 from pathlib import Path
 from backup_tools import build_backup, save_backup, inspect_backup, write_json_exclusive
 from channel_tools import (hashtag, named_channel, channel_uri, contact_uri,
                            contact_record, choose_slot, hex_key, PUBLIC_KEY)
 
-VERSION = "1.0.1"
+VERSION = "1.1.0-a3"
 LIMIT = 140  # limite conservador em bytes UTF-8
 HISTORY = 200
 TYPES = {0: "Outro", 1: "Chat", 2: "Repeater", 3: "Room", 4: "Sensor"}
@@ -88,7 +89,8 @@ class Message:
 
 
 class State:
-    def __init__(self,store=None):
+    def __init__(self,store=None,filters=None):
+        self.filters = filters if filters is not None else FilterBook()
         self.connected = False
         self.status = late('A iniciar...')
         self.info = {}
@@ -99,6 +101,7 @@ class State:
         self.known_channels = set()
         self.history = defaultdict(lambda: deque(maxlen=HISTORY))
         self.unread = defaultdict(int)
+        self.pending_unread = defaultdict(lambda: deque(maxlen=HISTORY))
         self.drafts = {}
         self.current = None
         self.pending_acks = {}
@@ -123,6 +126,7 @@ class State:
         if self.identity is not None and key != self.identity:
             self.history.clear()
             self.unread.clear()
+            self.pending_unread.clear()
             self.drafts.clear()
             self.pending_acks.clear()
             self.early_acks.clear()
@@ -169,6 +173,7 @@ class State:
                 # or a draft to the new channel.
                 self.history.pop(key,None)
                 self.unread.pop(key,None)
+                self.pending_unread.pop(key,None)
                 self.drafts.pop(key,None)
             if token:
                 self.channel_tokens[index]=token
@@ -210,7 +215,22 @@ class State:
         found = self.matches(ident)
         return len(found) == 1 and found[0].get("type") == 1
 
+    def visible_history(self,key):
+        return [msg for msg in self.history[key]
+                if msg.status or self.filters.matching_index(key,msg) is None]
+
+    def read_conversation(self,key):
+        self.unread[key] = 0
+        self.pending_unread.pop(key,None)
+
+    def recount_unread(self):
+        # Re-evaluate the bounded recent unread messages when rules change.
+        for key,messages in self.pending_unread.items():
+            self.unread[key] = sum(self.filters.matching_index(key,msg) is None for msg in messages)
+
     def add(self, key, msg, incoming=True):
+        if incoming and self.filters.reject(key,msg):
+            return False
         self.history[key].append(msg)
         if self.store and self.identity:
             token=self.channel_tokens.get(key[1]) if key[0]=="ch" else "dm:"+key[1]
@@ -221,7 +241,12 @@ class State:
                 except Exception:
                     self.history_error=True
         if incoming and self.current != key:
+            messages = self.pending_unread[key]
+            if len(messages)==HISTORY and self.filters.matching_index(key,messages[0]) is None:
+                self.unread[key] = max(0,self.unread[key]-1)
+            messages.append(msg)
             self.unread[key] += 1
+        return True
 
     def receive(self, kind, data):
         if kind == "ch":
@@ -465,6 +490,7 @@ class Radio:
                 key=("ch",index)
                 self.s.history.pop(key,None)
                 self.s.unread.pop(key,None)
+                self.s.pending_unread.pop(key,None)
                 self.s.drafts.pop(key,None)
             self.s.channels[index] = name
             self.s.configure_channel(index,name,secret)
@@ -766,15 +792,20 @@ class Demo:
 
 
 class BBS:
-    def __init__(self, win, curses, state, radio, args):
+    def __init__(self, win, curses, state, radio, args, *, windows_console=None):
+        self.windows_console = sys.platform == "win32" if windows_console is None else windows_console
         self.w, self.c, self.s, self.radio, self.args = win, curses, state, radio, args
         self.page = "home"
         self.key = None
         self.sel = 0
         self.offset = 0
+        self.selecting_messages = False
+        self.selected_message = None
         self.theme = THEMES.index(args.theme)
         self.theme_attr = 0
         self._theme_pairs = None
+        self._inverse_pairs = None
+        self.highlight_attr = None
         self.working = None
         self.poll_task = None
         self.send_task = None
@@ -782,6 +813,7 @@ class BBS:
         self.width = self.height = 0
         self.x0 = 0
         self.confirm_quit = False
+        self.confirm_sel = 0  # Cancelar por defeito, mesmo com ENTER repetido.
         self.notice = ""
         self.form_kind = ""
         self.form_step = 0
@@ -797,11 +829,18 @@ class BBS:
         self.rf_fields = []
         self.rf_index = 0
         self.rf_pending = None
+        self.filter_return = None
+        self.filter_kind = "sender"
+        self.filter_text = ""
+        self.filter_index = None
+        self.filter_action = ""
+        self.filter_origin = "filters"
         self.setup_theme()
 
     def setup_theme(self):
         c = self.c
         self.theme_attr = 0
+        self.highlight_attr = None
         try:
             if c.has_colors():
                 if self._theme_pairs is None:
@@ -825,6 +864,27 @@ class BBS:
                     color = (amber, c.COLOR_GREEN, c.COLOR_WHITE)[self.theme]
                     c.init_pair(1, color, c.COLOR_BLACK)
                     self.theme_attr = c.color_pair(1)
+                if self.windows_console and self.theme_attr:
+                    # Use an explicit inverted colour pair rather than reverse
+                    # video on PDCurses (Windows console). Normal blank cells
+                    # and the selected option must never share a background.
+                    if self._inverse_pairs is None:
+                        self._inverse_pairs = ()
+                        if self._theme_pairs and c.COLOR_PAIRS >= 2*len(THEMES)+1:
+                            amber = 214 if c.COLORS >= 256 else c.COLOR_YELLOW
+                            colors = (amber,c.COLOR_GREEN,c.COLOR_WHITE)
+                            first = len(THEMES)+1
+                            try:
+                                for pair,color in enumerate(colors,first):
+                                    c.init_pair(pair,c.COLOR_BLACK,color)
+                                self._inverse_pairs = tuple(
+                                    c.color_pair(i) for i in range(first,first+len(THEMES)))
+                            except c.error:
+                                pass
+                    # If the terminal cannot allocate inverse pairs, retain
+                    # the keyboard focus marker and use bold instead.
+                    self.highlight_attr = (self._inverse_pairs[self.theme] if self._inverse_pairs
+                                           else self.theme_attr | c.A_BOLD)
         except c.error:
             pass
 
@@ -843,10 +903,16 @@ class BBS:
             s = "".join(c for c in unicodedata.normalize("NFKD", s) if not unicodedata.combining(c)).encode("ascii", "replace").decode()
         # deixar a ultima celula livre evita erro em terminais curses pequenos.
         s = cut(s, max(0, self.width - x - 1))
+        style = self.theme_attr | attr
+        if self.highlight_attr is not None and attr & self.c.A_REVERSE:
+            style = self.highlight_attr | (attr & ~self.c.A_REVERSE)
         try:
-            self.w.addstr(y, self.x0 + x, s, self.theme_attr | attr)
+            self.w.addstr(y, self.x0 + x, s, style)
         except self.c.error:
             pass
+        finally:
+            if self.windows_console:
+                self.w.attrset(self.theme_attr)
 
     def center(self, y, text, attr=0):
         self.line(y, text, attr, max(0, (self.width - cells(text))//2))
@@ -860,27 +926,355 @@ class BBS:
         self.page = page
         self.s.current = None
         self.sel = self.offset = 0
+        self.stop_message_selection()
+        self.confirm_sel = 0
+        if page == "language":
+            self.sel = LANGUAGES.index(get_language())
         self.notice = ""
 
     def open(self, key):
         self.key = key
         self.page = "chat"
         self.s.current = key
-        self.s.unread[key] = 0
+        self.s.read_conversation(key)
+        self.stop_message_selection()
         self.offset = 0
         self.notice = ""
 
+    def stop_message_selection(self):
+        self.selecting_messages = False
+        self.selected_message = None
+
+    def received_messages(self):
+        """Outgoing messages carry status; a remote node may itself be named EU."""
+        if self.key is None or self.s.current != self.key:
+            return []
+        return [msg for msg in self.s.visible_history(self.key) if not msg.status]
+
+    def selection_index(self, messages):
+        for i, msg in enumerate(messages):
+            if msg is self.selected_message:
+                return i
+        if self.selected_message is not None:
+            # Receiving new packets can evict an old message from the deque.
+            # Never silently change the target or leave selection for send mode.
+            self.selected_message = None
+            self.notice = tr('Mensagem ja nao esta no historico.')
+        return None
+
+    def message_selection_key(self, k):
+        """Return True when the chat selection mode consumes the key."""
+        c = self.c
+        if not self.selecting_messages and k != c.KEY_F7:
+            return False
+        if self.s.current != self.key:
+            self.nav("home")
+            return True
+        if k == c.KEY_F7:
+            if self.selecting_messages:
+                self.stop_message_selection()
+                self.notice = ""
+            elif self.send_task and not self.send_task.done():
+                self.notice = tr('Aguarda o envio.')
+            else:
+                self.selecting_messages = True
+                messages = self.received_messages()
+                self.selected_message = messages[-1] if messages else None
+                self.notice = "" if messages else tr('Sem mensagens recebidas.')
+            return True
+        if k == "\x1b":
+            self.stop_message_selection()
+            self.notice = ""
+            return True
+        messages = self.received_messages()
+        index = self.selection_index(messages)
+        if k in (c.KEY_UP,c.KEY_DOWN,c.KEY_PPAGE,c.KEY_NPAGE):
+            if messages:
+                change = {c.KEY_UP:-1,c.KEY_DOWN:1,c.KEY_PPAGE:-5,c.KEY_NPAGE:5}[k]
+                new_index = (len(messages)-1 if index is None
+                             else max(0,min(len(messages)-1,index+change)))
+                self.selected_message = messages[new_index]
+                self.notice = ""
+        elif k in ("\n","\r",c.KEY_ENTER,"r","R"):
+            if index is None:
+                self.notice = tr('Sem mensagem seleccionada.')
+            else:
+                self.insert_mention(messages[index])
+        elif isinstance(k,str) and k.lower() in ("b","c"):
+            if index is None:
+                self.notice = tr('Sem mensagem seleccionada.')
+            else:
+                msg = messages[index]
+                kind = "sender" if k.lower()=="b" else "content"
+                if kind=="sender" and self.key[0]=="ch" and msg.sender=="Canal":
+                    self.notice = tr('Emissor desconhecido; usa conteudo.')
+                else:
+                    self.remember_filter_return()
+                    self.start_filter_form(kind,msg.sender if kind=="sender" else msg.text,
+                                           origin="chat")
+        # Other text keys cannot edit or send a draft in this mode.
+        return True
+
+    def insert_mention(self, msg):
+        if not self.s.can_send(self.key):
+            self.notice = tr('Destino indisponivel - somente leitura.')
+            return
+        sender = msg.sender
+        # The historical channel fallback "Canal" is not a known sender.
+        if (not sender.strip() or clean(sender) != sender or
+            "[" in sender or "]" in sender or
+            (self.key[0] == "ch" and sender == "Canal")):
+            self.notice = tr('Emissor sem nome valido para mencao.')
+            return
+        mention = f"@[{sender}]"
+        draft = self.s.drafts.get(self.key,"")
+        candidate = draft if draft.startswith(mention+" ") else (
+            mention+" " if draft == mention else mention+" "+draft)
+        if len(candidate.encode("utf-8")) > LIMIT:
+            self.notice = tr('Mencao excede 140 B; reduz o rascunho.')
+            return
+        self.s.drafts[self.key] = candidate
+        self.stop_message_selection()
+        self.offset = 0
+        self.notice = tr('Mencao inserida; escreve a resposta.')
+
+    def remember_filter_return(self):
+        if self.page=="chat" and self.s.current==self.key:
+            token = self.s.channel_tokens.get(self.key[1]) if self.key[0]=="ch" else None
+            self.filter_return = (self.key,self.s.identity,token)
+        else:
+            self.filter_return = None
+
+    def open_filters(self):
+        if self.page=="chat" and self.send_task and not self.send_task.done():
+            self.notice=tr('Aguarda o envio.')
+            return
+        self.remember_filter_return()
+        self.nav("filters")
+
+    def close_filters(self):
+        origin,self.filter_return = self.filter_return,None
+        if origin is not None:
+            key,identity,token = origin
+            if (self.s.identity==identity and
+                (key[0]!="ch" or self.s.channel_tokens.get(key[1])==token)):
+                self.open(key)
+                return
+        self.nav("home")
+
+    def start_filter_form(self,kind,value="",index=None,origin="filters"):
+        if self.s.filters.load_error:
+            self.notice=tr('Ficheiro de filtros invalido.')
+            return
+        self.filter_kind,self.filter_text,self.filter_index = kind,value,index
+        self.filter_action,self.filter_origin = "save",origin
+        self.nav("filter_form")
+
+    def finish_filter_form(self):
+        if self.filter_origin=="chat":
+            self.close_filters()
+        else:
+            self.nav("filters")
+            if self.filter_index is not None:
+                self.sel=max(0,min(self.filter_index,len(self.s.filters.rules)-1))
+
+    def filter_change(self,action):
+        try:
+            action()
+            self.s.recount_unread()
+            return True
+        except FilterError as exc:
+            self.notice=clean(exc)
+            return False
+
+    def filter_input(self,k):
+        """Manager and edit forms are modal; ordinary chat text is untouched."""
+        c = self.c
+        book = self.s.filters
+        enter = k in ("\n","\r",c.KEY_ENTER)
+        if self.page=="filter_form":
+            if k=="\x1b":
+                self.finish_filter_form()
+            elif enter:
+                if valid_pattern(self.filter_text):
+                    self.nav("filter_confirm")
+                else:
+                    self.notice=tr('Filtro vazio ou invalido.')
+            elif k in (c.KEY_BACKSPACE,"\b","\x7f"):
+                self.filter_text=self.filter_text[:-1]
+            elif k=="\x15":
+                self.filter_text=""
+            elif isinstance(k,str) and k.isprintable() and len(self.filter_text)<MAX_PATTERN:
+                self.filter_text+=k
+            return
+        if self.page=="filter_confirm":
+            if k in (c.KEY_PPAGE,c.KEY_NPAGE):
+                self.offset=max(0,self.offset+(-4 if k==c.KEY_PPAGE else 4))
+                return
+            k=self.confirmation_key(k)
+            if k in ("n","N","\x1b"):
+                if self.filter_action=="save":
+                    self.nav("filter_form")
+                else:
+                    self.finish_filter_form()
+            elif k in ("s","S","y","Y"):
+                action=(lambda: book.remove(self.filter_index)) if self.filter_action=="delete" else (
+                    lambda: book.set_rule(self.filter_kind,self.filter_text,self.filter_index))
+                if self.filter_change(action):
+                    self.finish_filter_form()
+                    self.notice=tr('Filtros guardados.')
+                else:
+                    notice=self.notice
+                    if self.filter_action=="save":
+                        self.nav("filter_form")
+                    else:
+                        self.finish_filter_form()
+                    self.notice=notice
+            return
+        if k=="\x1b":
+            self.close_filters()
+            return
+        count=len(book.rules)
+        self.sel=max(0,min(self.sel,count-1))
+        if k in (c.KEY_UP,c.KEY_DOWN,c.KEY_PPAGE,c.KEY_NPAGE):
+            delta={c.KEY_UP:-1,c.KEY_DOWN:1,c.KEY_PPAGE:-5,c.KEY_NPAGE:5}[k]
+            self.sel=max(0,min(count-1,self.sel+delta))
+            return
+        if isinstance(k,str):
+            k=k.lower()
+        if k in ("b","c"):
+            self.start_filter_form("sender" if k=="b" else "content")
+        elif k=="p":
+            if self.filter_change(book.toggle_all):
+                self.notice=tr('Filtros guardados.')
+        elif count and (enter or k=="e"):
+            rule=book.rules[self.sel]
+            self.start_filter_form(rule.kind,rule.pattern,self.sel)
+        elif count and k==" ":
+            if self.filter_change(lambda:book.toggle(self.sel)):
+                self.notice=tr('Filtros guardados.')
+        elif count and k=="d":
+            rule=book.rules[self.sel]
+            self.filter_kind,self.filter_text,self.filter_index=rule.kind,rule.pattern,self.sel
+            self.filter_action,self.filter_origin="delete","filters"
+            self.nav("filter_confirm")
+
+    def menu_items(self):
+        """One ordered key/label list for both rendering and keyboard dispatch."""
+        if self.page == "home":
+            unread_ch = sum(n for k,n in self.s.unread.items() if k[0] == "ch")
+            unread_dm = sum(n for k,n in self.s.unread.items() if k[0] == "dm")
+            return (
+                ("1", tr('1 - Canais / Publico ({0} por ler)', unread_ch)),
+                ("2", tr('2 - Contactos / Privadas ({0})', unread_dm)),
+                ("3", tr('3 - Estado do terminal')),
+                ("4", tr('4 - Ajuda / comandos')),
+                ("5", tr('5 - Actualizar / ligar')),
+                ("6", tr('6 - Fosforo: {0}', THEMES[self.theme].upper())),
+                ("7", tr('7 - Criar / juntar canal')),
+                ("8", tr('8 - Nova conversa / contacto')),
+                ("9", tr('9 - Backup / ferramentas')),
+                ("0", tr('0 - Terminar sessao')),
+                ("l", tr('L - Idioma / Language')),
+                ("f", tr('F - Filtros ({0})',self.s.filters.total)),
+            )
+        if self.page == "backup_menu":
+            return (
+                ("1", tr('1 - Backup sem chave de identidade')),
+                ("2", tr('2 - Backup com identidade privada')),
+                ("3", tr('3 - Verificar ficheiro de backup')),
+                ("4", tr('4 - Guardar preferencias locais')),
+                ("5", tr('5 - Enviar anuncio directo')),
+                ("6", tr('6 - Restauro selectivo')),
+                ("7", tr('7 - Configuracao RF')),
+                ("8", tr('8 - Idioma / Language')),
+                ("\x1b", tr('ESC - Voltar')),
+            )
+        if self.page == "channel_menu":
+            return (
+                ("1", tr('1 - Juntar / criar #hashtag')),
+                ("2", tr('2 - Criar canal privado')),
+                ("3", tr('3 - Juntar canal privado')),
+                ("4", tr('4 - Importar link MeshCore')),
+                ("\x1b", tr('ESC - Voltar')),
+            )
+        if self.page == "contact_menu":
+            return (
+                ("1", tr('1 - Escolher contacto existente')),
+                ("2", tr('2 - Adicionar por chave publica')),
+                ("3", tr('3 - Importar link de contacto')),
+                ("\x1b", tr('ESC - Voltar')),
+            )
+        if self.page == "language":
+            choices = tuple((str(i), f"{i} - {label}")
+                            for i,label in enumerate(("Português (pt-PT)", "English (en)"),1))
+            return choices + (("\x1b", tr('ESC - Voltar')),)
+        return ()
+
+    def draw_menu(self, start, end):
+        items = self.menu_items()
+        visible = max(1,end-start)
+        self.sel = max(0,min(self.sel,len(items)-1))
+        self.offset = max(0,min(self.offset,self.sel,max(0,len(items)-visible)))
+        if self.sel >= self.offset+visible:
+            self.offset = self.sel-visible+1
+        for y,(_,label) in enumerate(items[self.offset:self.offset+visible],start):
+            selected = self.offset+y-start == self.sel
+            self.line(y, ("> " if selected else "  ")+label,
+                      self.c.A_REVERSE if selected else 0)
+
+    def draw_confirmation(self, y, prefix=""):
+        """Highlight NO by default; keep the original S/N and Y/N keys."""
+        x = 0
+        if prefix:
+            self.line(y,prefix)
+            x = cells(prefix)+2
+        for i,label in enumerate((tr('N - Nao'),tr('S - Sim'))):
+            selected = self.confirm_sel == i
+            text = ("> " if selected else "  ")+label
+            self.line(y,text,self.c.A_REVERSE if selected else 0,x)
+            x += cells(text)+2
+        hint = tr('Setas/ENTER')
+        if x+cells(hint)<self.width:
+            self.line(y,hint,x=x)
+
+    def confirmation_key(self,k):
+        c = self.c
+        if k in (c.KEY_UP,c.KEY_LEFT):
+            self.confirm_sel = 0
+            return None
+        if k in (c.KEY_DOWN,c.KEY_RIGHT):
+            self.confirm_sel = 1
+            return None
+        if k in ("\n","\r",c.KEY_ENTER):
+            return "s" if self.confirm_sel else "n"
+        return k
+
+    def finish_frame(self, physical_height):
+        self.w.attrset(self.theme_attr)
+        if self.windows_console:
+            # Leave the physical last row blank when space permits, with the
+            # cursor outside the content. clrtoeol cannot wrap at bottom-right.
+            self.w.move(physical_height-1,0)
+            if physical_height > self.height:
+                self.w.clrtoeol()
+        self.w.refresh()
+
     def render(self):
         c = self.c
-        h, w = self.w.getmaxyx()
+        physical_height, w = self.w.getmaxyx()
+        # Windows/PDCurses: guard the bottom of the physical console. Retain
+        # the existing minimum of 40 x 20; use all rows on smaller terminals.
+        h = physical_height-1 if self.windows_console and physical_height>20 else physical_height
         self.height = h
         self.width = min(w, self.args.columns)
         self.x0 = max(0, (w-self.width)//2)
+        self.w.attrset(self.theme_attr)
         self.w.erase()
         if h < 20 or w < 40:
             self.line(0, tr('MeshTerm: mínimo 40x20.'))
             self.line(1, tr('Aumenta o terminal. F10 sai.'))
-            self.w.refresh()
+            self.finish_frame(physical_height)
             return
         rule = "-" * (self.width - 1)
         title = "M E S H T E R M   /   B B S"
@@ -894,21 +1288,8 @@ class BBS:
         self.line(4, rule)
         if self.page == "home":
             self.center(5 if h==20 else 6, tr('MENU PRINCIPAL'), c.A_REVERSE)
-            unread_ch = sum(n for k,n in self.s.unread.items() if k[0] == "ch")
-            unread_dm = sum(n for k,n in self.s.unread.items() if k[0] == "dm")
-            for y, t in enumerate((
-                tr('1 - Canais / Publico ({0} por ler)', unread_ch),
-                tr('2 - Contactos / Privadas ({0})', unread_dm),
-                tr('3 - Estado do terminal'),
-                tr('4 - Ajuda / comandos'),
-                tr('5 - Actualizar / ligar'),
-                tr('6 - Fosforo: {0}', THEMES[self.theme].upper()),
-                tr('7 - Criar / juntar canal'),
-                tr('8 - Nova conversa / contacto'),
-                tr('9 - Backup / ferramentas'),
-                tr('0 - Terminar sessao')), 6 if h==20 else 7):
-                self.line(y, t, c.A_BOLD if y == 8 else 0, 2)
-            self.line(h-4, tr('0-9 | L: Idioma / Language'))
+            self.draw_menu(6 if h==20 else 7,h-4)
+            self.line(h-4,tr('Setas/ENTER | 0-9 | L: idioma'))
         elif self.page in ("channels", "contacts"):
             rows = self.s.rows(self.page)
             self.line(6, tr('CANAIS') if self.page == "channels" else tr('CONTACTOS'), c.A_REVERSE)
@@ -929,20 +1310,50 @@ class BBS:
                       else tr('N: nova conversa  ENTER: abrir'))
         elif self.page == "backup_menu":
             self.line(6,tr('BACKUP / FERRAMENTAS'),c.A_REVERSE)
-            for y,line in enumerate([tr('1 - Backup sem chave de identidade'),
-                tr('2 - Backup com identidade privada'),tr('3 - Verificar ficheiro de backup'),
-                tr('4 - Guardar preferencias locais'),tr('5 - Enviar anuncio directo'),
-                tr('6 - Restauro selectivo'),tr('7 - Configuracao RF'),
-                tr('8 - Idioma / Language'),tr('ESC - Voltar')],7):
-                self.line(y,line)
-            self.line(h-4,tr('Backups ficam no PC, nao na rede.'))
+            self.draw_menu(7,h-5)
+            self.line(h-5,tr('Backups ficam no PC, nao na rede.'))
+            self.line(h-4,tr('Setas/ENTER | numeros | ESC'))
+        elif self.page == "filters":
+            book=self.s.filters
+            self.line(6,tr('FILTROS'),c.A_REVERSE)
+            self.line(7,tr('{0} | Filtradas: {1}',tr('ACTIVOS') if book.enabled else tr('PAUSADOS'),book.total))
+            view=max(1,h-15)
+            self.sel=max(0,min(self.sel,len(book.rules)-1))
+            self.offset=max(0,min(self.offset,self.sel,max(0,len(book.rules)-view)))
+            if self.sel>=self.offset+view:
+                self.offset=self.sel-view+1
+            if not book.rules:
+                self.line(9,tr('Sem filtros.'))
+            for i,rule in enumerate(book.rules[self.offset:self.offset+view],self.offset):
+                mark=("+" if rule.enabled else "-")
+                kind=tr('E') if rule.kind=="sender" else tr('C')
+                label=f"{mark}{kind} [{rule.hits}] {rule.pattern}"
+                self.line(9+i-self.offset,("> " if i==self.sel else "  ")+label,
+                          c.A_REVERSE if i==self.sel else 0)
+            self.line(h-6,tr('B: emissor  C: conteudo'))
+            self.line(h-5,tr('ESP liga  ENTER edita  D apaga'))
+            self.line(h-4,tr('P: pausa/retoma  ESC volta'))
+        elif self.page in ("filter_form","filter_confirm"):
+            confirm=self.page=="filter_confirm"
+            self.line(6,tr('CONFIRMAR FILTRO') if confirm else tr('FILTRO LOCAL'),c.A_REVERSE)
+            self.line(8,tr('Nome exacto do emissor:') if self.filter_kind=="sender" else tr('Trecho do conteudo:'))
+            lines=wrap(self.filter_text,self.width-3)
+            if confirm:
+                self.draw_text([self.filter_text],9,h-7)
+                self.line(h-6,tr('Apagar filtro?') if self.filter_action=="delete" else tr('Guardar filtro?'))
+                self.line(h-5,tr('PgUp/PgDn: ler filtro.'))
+                self.draw_confirmation(h-4)
+            else:
+                for y,line in enumerate(lines[-max(1,h-15):],9):
+                    self.line(y,"> "+line,c.A_BOLD)
+                self.line(h-6,tr('{0} caracteres',len(self.filter_text)))
+                self.line(h-5,tr('Ctrl-U limpa  BACKSPACE apaga'))
+                self.line(h-4,tr('ENTER continua  ESC cancela'))
         elif self.page == "language":
             self.line(6,tr("IDIOMA / LANGUAGE"),c.A_REVERSE)
-            for i,(code,label) in enumerate(zip(LANGUAGES,("Português (pt-PT)","English (en)")),1):
-                selected=get_language()==code
-                self.line(7+i,(">" if selected else " ")+f"{i} - {label}",c.A_REVERSE if selected else 0)
+            self.draw_menu(8,11)
             self.line(12,tr("Idioma: {0}",get_language()))
-            self.line(h-4,tr("Escolhe o idioma [1-2]."))
+            self.line(h-4,tr('Setas/ENTER | numeros | ESC'))
         elif self.page == "backup_confirm":
             self.line(6,tr('CONFIRMAR BACKUP'),c.A_REVERSE)
             self.draw_text([tr('Nome, radio, contactos, canais.'),
@@ -951,6 +1362,7 @@ class BBS:
                 tr('JSON sem palavra-passe.'),
                 tr('Guarda em local seguro.'),
                 tr('Criar backup local? S/N')],8,h-4)
+            self.draw_confirmation(h-4)
         elif self.page == "backup_busy":
             self.line(6,tr('A PROCESSAR CONFIGURACAO'),c.A_REVERSE)
             self.line(8,tr('Aguarda; nao retires o USB.'))
@@ -980,9 +1392,11 @@ class BBS:
             self.line(7,tr('Origem: ')+clean(self.restore_doc.get("name","?")))
             for y,(section,label,field) in enumerate(self.restore_options(),8):
                 mark="x" if section in self.restore_selected else " "
-                self.line(y,f"{y-7} [{mark}] {label}"+(tr(' (ausente)') if field not in self.restore_doc else ""))
+                focused = y-8 == self.sel
+                self.line(y,(">" if focused else " ")+f"{y-7} [{mark}] {label}"+(tr(' (ausente)') if field not in self.restore_doc else ""),
+                          c.A_REVERSE if focused else 0)
             self.line(14,tr('Identidade mantida; so novos canais.'))
-            self.line(h-4,tr('1-5 alterna  ENTER confirma'))
+            self.line(h-4,tr('Setas/ESPACO  1-5  ENTER confirma'))
         elif self.page == "restore_confirm":
             self.line(6,tr('CONFIRMAR RESTAURO'),c.A_REVERSE)
             self.draw_text([", ".join(label for section,label,_ in self.restore_options() if section in self.restore_selected),
@@ -990,7 +1404,7 @@ class BBS:
                             tr('Canais/contactos: apenas novos.'),
                             tr('RF/localizacao podem mudar.') if self.restore_selected & {"radio","position"} else tr('Identidade nao sera alterada.'),
                             tr('Aplicar? S/N')],7,h-4)
-            self.line(h-4,tr('S - aplicar   N/ESC - cancelar'))
+            self.draw_confirmation(h-4)
         elif self.page == "rf_edit":
             self.line(6,tr('CONFIGURACAO RF'),c.A_REVERSE)
             for i,label in enumerate((tr('Freq. MHz'),"BW kHz","SF","CR","TX dBm")):
@@ -1006,26 +1420,23 @@ class BBS:
                             tr('Pode perder ligacao com outros nos.'),
                             tr('Respeita frequencia/potencia locais.'),
                             tr('Backup antes de escrever. S/N')],8,h-4)
-            self.line(h-4,tr('S - aplicar   N/ESC - cancelar'))
+            self.draw_confirmation(h-4)
         elif self.page == "advert_confirm":
             self.line(6,tr('ANUNCIO DIRECTO'),c.A_REVERSE)
             self.draw_text([tr('Enviar um anuncio do no?'),
                             tr('Transmite a identidade do radio.'),
                             tr('Confirmar? S/N')],8,h-4)
+            self.draw_confirmation(h-4)
         elif self.page == "channel_menu":
             self.line(6,tr('CRIAR / JUNTAR CANAL'),c.A_REVERSE)
-            for y,line in enumerate([tr('1 - Juntar / criar #hashtag'),
-                tr('2 - Criar canal privado'),tr('3 - Juntar canal privado'),
-                tr('4 - Importar link MeshCore'),tr('ESC - Voltar')],8):
-                self.line(y,line)
-            self.line(h-4,tr('So usa posicoes livres do radio.'))
+            self.draw_menu(8,h-5)
+            self.line(h-5,tr('So usa posicoes livres do radio.'))
+            self.line(h-4,tr('Setas/ENTER | numeros | ESC'))
         elif self.page == "contact_menu":
             self.line(6,tr('NOVA CONVERSA'),c.A_REVERSE)
-            for y,line in enumerate([tr('1 - Escolher contacto existente'),
-                tr('2 - Adicionar por chave publica'),
-                tr('3 - Importar link de contacto'),tr('ESC - Voltar')],8):
-                self.line(y,line)
-            self.line(h-4,tr('Abre o chat sem transmitir.'))
+            self.draw_menu(8,h-5)
+            self.line(h-5,tr('Abre o chat sem transmitir.'))
+            self.line(h-4,tr('Setas/ENTER | numeros | ESC'))
         elif self.page == "form":
             labels = self.form_labels()
             self.line(6,labels[0],c.A_REVERSE)
@@ -1051,6 +1462,7 @@ class BBS:
             self.line(8,tr('Canal') if self.form_kind.startswith(("private","channel","hashtag")) else tr('Contacto'))
             self.draw_text([self.form_values[0],tr('Adicionar ao radio? S/N'),
                             tr('Nao transmite mensagens.')],9,h-4)
+            self.draw_confirmation(h-4)
         elif self.page == "busy_add":
             self.line(6,tr('A GUARDAR / LER RADIO'),c.A_REVERSE)
             self.line(8,tr('Aguarda a resposta da Heltec.'))
@@ -1068,29 +1480,54 @@ class BBS:
                 return
             self.line(5, (tr('CANAL: ') if self.key[0]=="ch" else tr('PRIVADA: '))+self.s.name(self.key), c.A_REVERSE)
             lines = []
-            for msg in self.s.history[self.key]:
+            messages = self.received_messages() if self.selecting_messages else []
+            index = self.selection_index(messages) if self.selecting_messages else None
+            selected_span = None
+            for msg in self.s.visible_history(self.key):
                 # mostrar timestamp, origem e estado numa linha compacta
-                lines.extend((x, c.A_BOLD) for x in wrap(f"{msg.stamp} {display_sender(msg.sender,msg.status)}", self.width-1))
-                lines.extend((x, 0) for x in wrap(msg.text, self.width-1))
+                selected = self.selecting_messages and msg is self.selected_message
+                highlight = c.A_REVERSE if selected else 0
+                first = len(lines)
+                header = f"{msg.stamp} {display_sender(msg.sender,msg.status)}"
+                if selected:
+                    header = "> " + header
+                lines.extend((x, c.A_BOLD | highlight) for x in wrap(header, self.width-1))
+                lines.extend((x, highlight) for x in wrap(msg.text, self.width-1))
                 detail = " / ".join(part for part in (display_meta(msg.meta), tr(msg.status)) if part)
                 if detail:
-                    lines.extend((x, c.A_DIM) for x in wrap(detail, self.width-1))
+                    lines.extend((x, c.A_DIM | highlight) for x in wrap(detail, self.width-1))
+                if selected:
+                    selected_span = (first,len(lines))
                 lines.append(("", 0))
             count = max(1,h-12)
-            self.offset = min(self.offset, max(0,len(lines)-count))
-            end = max(0,len(lines)-self.offset)
-            for y, (line, attr) in enumerate(lines[max(0,end-count):end], 6):
+            if selected_span is not None:
+                first,last = selected_span
+                start = max(0,min(first,last-count))
+                end = min(len(lines),start+count)
+            else:
+                offset = min(self.offset, max(0,len(lines)-count))
+                if not self.selecting_messages:
+                    self.offset = offset
+                end = max(0,len(lines)-offset)
+                start = max(0,end-count)
+            for y, (line, attr) in enumerate(lines[start:end], 6):
                 self.line(y,line,attr)
             self.line(h-6, rule)
+            if self.s.filters.rules or self.s.filters.total:
+                caption=tr('Filtradas: {0}',self.s.filters.total)
+                self.line(h-6,caption,c.A_BOLD,x=max(0,self.width-1-cells(caption)))
             draft = self.s.drafts.get(self.key, "")
             enabled = self.s.can_send(self.key)
-            self.line(h-5, (tr('Mensagem [{0}/{1} B]', len(draft.encode('utf-8')), LIMIT)
+            self.line(h-5, (tr('SELECCAO {0}/{1}', 0 if index is None else index+1, len(messages))
+                           if self.selecting_messages else
+                           tr('Mensagem [{0}/{1} B]', len(draft.encode('utf-8')), LIMIT)
                            if enabled else tr('Somente leitura / sem destino valido')), c.A_BOLD)
             tail = draft
             while cells(tail) > self.width-4:
                 tail = tail[1:]
             self.line(h-4, "> "+tail, c.A_BOLD)
-            self.line(h-3, tr('ENTER envia  PgUp/PgDn  ESC volta'))
+            self.line(h-3, tr('Setas R/ENTER:@ B/C: filtro ESC volta') if self.selecting_messages
+                      else tr('ENTER envia | F7 resp. | F8 filtros'))
         elif self.page == "status":
             self.line(6,tr('ESTADO DO TERMINAL'),c.A_REVERSE)
             d,i = self.s.device,self.s.info
@@ -1106,6 +1543,7 @@ class BBS:
                 tr('Chave: {0}...', str(i.get('public_key','---'))[:12]),
                 tr('Historico: ')+(tr('ERRO') if self.s.history_error else "SQLite" if self.s.store else "RAM"),
                 tr('Idioma: {0}',get_language()),
+                tr('Filtradas: {0}',self.s.filters.total),
                 tr('Estado: ')+self.s.status,
             ]
             self.draw_text(entries, 7, h-4)
@@ -1115,15 +1553,21 @@ class BBS:
                             tr('F3: estado   F4: ajuda'), tr('F5: actualiza / liga'),
                             tr('F6: cor      F10: sair'), tr('7/N: criar ou juntar canal.'),
                             tr('8/N: nova conversa / contacto.'),
-                            tr('K: mostrar chave na lista de canais.'), tr('9: backup e ferramentas.'), tr('L: idioma (menu principal).'), tr('Setas + ENTER: abrir conversa.'),
-                            tr('Escreve a mensagem e usa ENTER.'), tr('PgUp/PgDn: ler historico.'),
+                            tr('K: mostrar chave na lista de canais.'), tr('9: backup e ferramentas.'), tr('L: idioma (menu principal).'), tr('Setas + ENTER: menus e conversas.'),
+                            tr('Escreve a mensagem e usa ENTER.'), tr('PgUp/PgDn: ler historico.'), tr('F7: seleccionar e mencionar emissor.'),
+                            tr('F7 + B/C: filtro emissor/conteudo.'),tr('F8 ou F: gestao de filtros.'),
                             tr('Canal: aceite pelo radio != entrega.'), tr('Privada: ACK confirma recepcao.'),
                             tr('Sem reenvio automatico. Historico local.')], 7,h-4)
         if self.page != "chat":
             self.line(h-3, rule)
-        self.line(h-2, self.notice or (tr('Historico: erro de acesso ao disco') if self.s.history_error else self.s.status), c.A_BOLD)
-        self.line(h-1, tr('Sair? S/N') if self.confirm_quit else tr('ESC MENU | F5 ACT | F6 COR | F10 SAIR'))
-        self.w.refresh()
+        self.line(h-2, self.notice or (tr('Ficheiro de filtros invalido.') if self.s.filters.load_error else
+                      tr('Falha ao guardar filtros.') if self.s.filters.save_error else
+                      tr('Historico: erro de acesso ao disco') if self.s.history_error else self.s.status), c.A_BOLD)
+        if self.confirm_quit:
+            self.draw_confirmation(h-1,tr('Sair? S/N'))
+        else:
+            self.line(h-1,tr('ESC MENU | F5 ACT | F6 COR | F10 SAIR'))
+        self.finish_frame(physical_height)
 
     def draw_text(self, lines, start, end):
         flat = [part for line in lines for part in wrap(line,self.width-1)]
@@ -1231,6 +1675,7 @@ class BBS:
             self.form_values=list(result)
             self.form_text=""
             self.page="confirm_add"
+            self.confirm_sel=0
             self.notice=""
         except ValueError as exc:
             self.notice=clean(exc)
@@ -1386,16 +1831,33 @@ class BBS:
     def input(self,k):
         c = self.c
         if self.confirm_quit:
+            k = self.confirmation_key(k)
             if isinstance(k,str) and k.lower() in ("s","y"):
                 self.running=False
             elif k in ("n","N","\x1b"):
                 self.confirm_quit=False
+                self.confirm_sel=0
             return
         if self.page in ("busy_add","backup_busy"):
             return
+        # Resolve ENTER to the existing shortcut, so all checks and actions
+        # take exactly the same path for arrows and direct keyboard commands.
+        items = self.menu_items()
+        if items:
+            self.sel = max(0,min(self.sel,len(items)-1))
+            if k in (c.KEY_UP,c.KEY_DOWN):
+                self.sel = max(0,min(len(items)-1,self.sel+(-1 if k==c.KEY_UP else 1)))
+                return
+            if k in ("\n","\r",c.KEY_ENTER):
+                k = items[self.sel][0]
+        if self.page in ("backup_confirm","restore_confirm","rf_confirm","advert_confirm","confirm_add"):
+            k = self.confirmation_key(k)
+            if k is None:
+                return
         if k == c.KEY_F10 or (self.page=="home" and k=="0"):
             self.share=None
             self.confirm_quit=True
+            self.confirm_sel=0
             return
         if k == c.KEY_F5 or (self.page=="home" and k=="5"):
             self.start_refresh()
@@ -1409,6 +1871,15 @@ class BBS:
             if k==fkey or (self.page=="home" and k==num):
                 self.nav(page)
                 return
+        if ((self.page in ("home","chat") and k==c.KEY_F8) or
+            (self.page=="home" and isinstance(k,str) and k.lower()=="f")):
+            self.open_filters()
+            return
+        if self.page in ("filters","filter_form","filter_confirm"):
+            self.filter_input(k)
+            return
+        if self.page == "chat" and self.message_selection_key(k):
+            return
         if k=="\x1b":
             if self.page=="language":
                 self.nav(self.language_return)
@@ -1476,7 +1947,13 @@ class BBS:
                 self.language_return="backup_menu"
                 self.nav("language")
         elif self.page=="restore_select":
+            if k in (c.KEY_UP,c.KEY_DOWN):
+                self.sel=max(0,min(len(self.restore_options())-1,self.sel+(-1 if k==c.KEY_UP else 1)))
+                return
+            if k==" ":
+                k=str(self.sel+1)
             if isinstance(k,str) and k in "12345" and len(k)==1:
+                self.sel=int(k)-1
                 section,_,field=self.restore_options()[int(k)-1]
                 if field in self.restore_doc:
                     if section in self.restore_selected:
@@ -1777,7 +2254,8 @@ def main():
             store=HistoryStore(path)
         except Exception:
             history_error=True
-    state=State(store)
+    filters=FilterBook(filter_file(args.demo))
+    state=State(store,filters)
     state.history_error=history_error
     radio=Demo(state) if args.demo else Radio(state,args.port,args.baud)
     try:
@@ -1788,6 +2266,8 @@ def main():
     except curses.error as exc:
         parser.exit(1,tr('Executa num terminal interactivo (minimo 40x20): {0}\n', exc))
     finally:
+        if filters.save_error and not filters.load_error:
+            filters.flush()
         if store:
             store.close()
 

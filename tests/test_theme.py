@@ -10,7 +10,7 @@ from meshterm import BBS
 
 
 class ThemeTests(unittest.TestCase):
-    def make_bbs(self, colors=256, pairs=256, supported=True, theme="amber"):
+    def make_bbs(self, colors=256, pairs=256, supported=True, theme="amber", windows_console=False):
         c = SimpleNamespace(
             COLORS=colors, COLOR_PAIRS=pairs, COLOR_BLACK=0,
             COLOR_YELLOW=3, COLOR_GREEN=2, COLOR_WHITE=7,
@@ -20,7 +20,7 @@ class ThemeTests(unittest.TestCase):
             error=type("CursesError", (Exception,), {}),
         )
         w = Mock()
-        app = BBS(w, c, None, None, SimpleNamespace(theme=theme, ascii=False))
+        app = BBS(w, c, None, None, SimpleNamespace(theme=theme, ascii=False), windows_console=windows_console)
         app.height = 25
         app.width = 80
         return app, c, w
@@ -72,6 +72,61 @@ class ThemeTests(unittest.TestCase):
                 app.line(1, "plain", c.A_REVERSE)
                 w.addstr.assert_called_with(1, 0, "plain", c.A_REVERSE)
                 w.clearok.assert_called_with(True)
+
+    def test_windows_uses_immutable_inverted_pairs_and_resets_attributes(self):
+        app,c,w = self.make_bbs(windows_console=True)
+        self.assertEqual(c.init_pair.call_args_list,[
+            call(1,214,0),call(2,2,0),call(3,7,0),
+            call(4,0,214),call(5,0,2),call(6,0,7),
+        ])
+        for theme in (0,1,2,0):
+            app.theme = theme
+            app.setup_theme()
+            normal, inverse = c.color_pair(theme+1),c.color_pair(theme+4)
+            self.assertEqual(app.theme_attr,normal)
+            self.assertEqual(app.highlight_attr,inverse)
+            w.reset_mock()
+            app.line(1,"selected",c.A_REVERSE | c.A_BOLD)
+            self.assertEqual(w.method_calls,[
+                call.addstr(1,0,"selected",inverse|c.A_BOLD),
+                call.attrset(normal),
+            ])
+            app.line(2,"normal")
+            w.addstr.assert_called_with(2,0,"normal",normal)
+            w.attrset.assert_called_with(normal)
+        self.assertEqual(c.init_pair.call_count,6)
+
+    def test_windows_limited_pairs_keep_normal_background(self):
+        for pairs in (2,4,6):
+            with self.subTest(pairs=pairs):
+                app,c,w = self.make_bbs(pairs=pairs,windows_console=True)
+                app.line(1,"> selected",c.A_REVERSE)
+                w.addstr.assert_called_with(1,0,"> selected",app.theme_attr|c.A_BOLD)
+                w.attrset.assert_called_with(app.theme_attr)
+
+    def test_windows_frame_guard_and_minimum_terminal(self):
+        from meshterm import State
+        app,c,w = self.make_bbs(windows_console=True)
+        app.s = State()
+        app.args.demo = True
+        app.args.columns = 40
+        for physical_height in (19,20,21,24,37):
+            with self.subTest(physical_height=physical_height):
+                w.reset_mock()
+                w.getmaxyx.return_value = (physical_height,120)
+                app.render()
+                logical = physical_height-1 if physical_height>20 else physical_height
+                self.assertEqual(app.height,logical)
+                for args in w.addstr.call_args_list:
+                    self.assertLess(args.args[0],logical)
+                w.move.assert_called_with(physical_height-1,0)
+                if physical_height>20:
+                    w.clrtoeol.assert_called_once_with()
+                    self.assertEqual(w.method_calls[-4:],[
+                        call.attrset(app.theme_attr),call.move(physical_height-1,0),
+                        call.clrtoeol(),call.refresh()])
+                else:
+                    w.clrtoeol.assert_not_called()
 
 
 if __name__ == "__main__":
