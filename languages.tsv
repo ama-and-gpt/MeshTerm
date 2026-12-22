@@ -344,3 +344,52 @@ Ola! Teste de terminal.	Hello! Terminal test.
 0-9 | L: Idioma / Language	0-9 | L: Language / Idioma
 Ficheiro de idiomas indisponivel.	Language file unavailable.
 Python sem curses. Instala uma versao com suporte curses.\n	Python lacks curses. Install a build with curses support.\n
+L - Idioma / Language	L - Language / Idioma
+Setas/ENTER | 0-9 | L: idioma	Arrows/ENTER | 0-9 | L: language
+Setas/ENTER | numeros | ESC	Arrows/ENTER | numbers | ESC
+Setas/ESPACO  1-5  ENTER confirma	Arrows/SPACE  1-5  ENTER confirms
+N - Nao	N - No
+S - Sim	Y - Yes
+Setas/ENTER	Arrows/ENTER
+Setas + ENTER: menus e conversas.	Arrows + ENTER: menus and chats.
+Mensagem ja nao esta no historico.	Message is no longer in history.
+Sem mensagens recebidas.	No received messages.
+Sem mensagem seleccionada.	No message selected.
+Emissor sem nome valido para mencao.	Sender has no valid mention name.
+Mencao excede 140 B; reduz o rascunho.	Mention exceeds 140 B; shorten draft.
+Mencao inserida; escreve a resposta.	Mention inserted; write your reply.
+SELECCAO {0}/{1}	SELECT {0}/{1}
+Setas ENTER/R: @  F7/ESC: voltar	Arrows ENTER/R: @  F7/ESC: back
+ENTER envia | F7 resp. | PgUp/PgDn	ENTER send | F7 reply | PgUp/PgDn
+F7: seleccionar e mencionar emissor.	F7: select and mention sender.
+Ficheiro de filtros invalido.	Invalid filter file.
+Falha ao guardar filtros.	Could not save filters.
+Filtro vazio ou invalido.	Empty or invalid filter.
+Filtro ja existe.	Filter already exists.
+Limite de filtros atingido.	Filter limit reached.
+F - Filtros ({0})	F - Filters ({0})
+Filtros guardados.	Filters saved.
+FILTROS	FILTERS
+{0} | Filtradas: {1}	{0} | Filtered: {1}
+ACTIVOS	ACTIVE
+PAUSADOS	PAUSED
+Sem filtros.	No filters.
+E	S
+C	C
+B: emissor  C: conteudo	B: sender  C: content
+ESP liga  ENTER edita  D apaga	SPACE toggle ENTER edit D delete
+P: pausa/retoma  ESC volta	P: pause/resume  ESC back
+CONFIRMAR FILTRO	CONFIRM FILTER
+FILTRO LOCAL	LOCAL FILTER
+Nome exacto do emissor:	Exact sender name:
+Trecho do conteudo:	Content substring:
+Apagar filtro?	Delete filter?
+Guardar filtro?	Save filter?
+Ctrl-U limpa  BACKSPACE apaga	Ctrl-U clear  BACKSPACE delete
+Filtradas: {0}	Filtered: {0}
+Setas R/ENTER:@ B/C: filtro ESC volta	Arrows R/ENTER:@ B/C: filter ESC back
+ENTER envia | F7 resp. | F8 filtros	ENTER send | F7 reply | F8 filters
+F7 + B/C: filtro emissor/conteudo.	F7 + B/C: sender/content filter.
+F8 ou F: gestao de filtros.	F8 or F: manage filters.
+Emissor desconhecido; usa conteudo.	Unknown sender; use content filter.
+PgUp/PgDn: ler filtro.	PgUp/PgDn: read filter.

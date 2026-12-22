@@ -1,9 +1,29 @@
-# MeshTerm V1.0.1
+# MeshTerm V1.1.0-a3 — versão de teste
 
 Cliente MeshCore em modo texto, inspirado nos terminais BBS e Minitel, sem
 ambiente gráfico, pensado para Raspberry Pi, computadores antigos e CRT.
 A ligação USB utiliza o protocolo binário do firmware Companion USB através
 da biblioteca oficial meshcore_py (não é um terminal de texto AT).
+
+**V1.1.0-a1 (etapa 1):** setas cima/baixo e ENTER em todos os menus de
+opções, mantendo os atalhos. Em confirmações, o foco inicial é Não;
+as setas permitem escolher Sim e ENTER confirma. No restauro selectivo,
+as setas seleccionam uma secção, ESPAÇO ou 1–5 marcam/desmarcam, e ENTER
+avança para a confirmação. O editor e a leitura do chat mantêm-se.
+**V1.1.0-a2.1:** correcção em ensaio da barra de cor observada no
+CMD do Windows após a selecção de menus. Usa pares de cores independentes
+para o realce, repõe os atributos normais e reserva a última linha física
+se houver mais de 20 linhas. Em Linux o layout mantém-se. O utilizador
+confirmou que a barra cosmética ainda surge em janelas CMD maiores;
+optou por continuar sem nova tentativa de correcção.
+
+**V1.1.0-a2 (etapa 2):** F7 activa a selecção de mensagens recebidas,
+com as setas para escolher o emissor e ENTER ou R para inserir a
+menção `@[emissor]` no rascunho. F7 ou ESC cancela. Não há envio automático.
+**V1.1.0-a3 (etapa 3):** filtros locais persistentes por emissor ou
+conteúdo, contador global e por regra, gestão com F/F8 e bloqueio a partir
+do histórico com F7 + B/C. O terminal externo fica para a próxima etapa.
+Testar numa pasta separada, sem substituir a V1.0.1 estável.
 
 **V1.0.1:** a tecla F6 (ou opção 6 no menu principal) muda agora a cor
 de todo o ecrã, incluindo o cabeçalho, linhas divisórias, estado e rodapé.
@@ -12,7 +32,7 @@ As funções de rádio, backups e histórico permanecem inalteradas.
 ## A primeira experiência não necessita de rádio
 
 É necessário Python 3.10 ou superior. Extrair o ZIP e abrir um terminal
-na pasta do projecto (MeshTerm ou MeshTerm_V1.0.1).
+na pasta do projecto (MeshTerm ou MeshTerm_V1.1.0-a3).
 
 Linux / Raspberry Pi (Debian, Raspberry Pi OS):
 ```sh
@@ -88,10 +108,70 @@ O valor predefinido é 115200 baud. É possível especificar outro com --baud.
 - N dentro das listas de canais/contactos: novo.
 - K na lista de canais: mostrar a chave do canal selecionado (ESC oculta).
 - 0 (ou F10): sair (S/N em português, Y/N em inglês; ambos S e Y são aceites).
-- Setas e ENTER: escolher canal ou contacto.
+- Setas cima/baixo e ENTER: seleccionar opções em menus, canais e contactos.
+- Confirmações: setas e ENTER, com Não por defeito; S/Y, N e ESC mantidos.
+- Restauro: setas e ESPAÇO ou 1–5 para alternar secções; ENTER para continuar.
 - Num diálogo: escrever, BACKSPACE, Ctrl-U (limpar), ENTER (enviar).
 - PgUp/PgDn e setas cima/baixo em conversa: consultar histórico.
+- F7 numa conversa: seleccionar mensagem recebida; setas ou PgUp/PgDn
+  (cinco mensagens) para navegar, ENTER/R para inserir a menção. F7/ESC cancela.
+- F no menu principal ou F8 no menu/chat: gestão de filtros.
+- B/C após F7: propor um filtro de emissor/conteúdo da mensagem seleccionada.
 - ESC: voltar ao menu ou à lista.
+
+Em modo de selecção, o texto já escrito fica intacto até confirmares a
+menção. A menção é colocada no início do rascunho (sem repetir uma menção
+igual que já exista no início), respeitando os 140 bytes UTF-8. Depois
+escreve a resposta e usa ENTER para enviar normalmente. Não é uma ligação
+a um ID de mensagem nem uma notificação garantida: é texto compatível
+com a convenção `@[emissor]`. Uma mensagem sem emissor conhecido, com o
+nome de recurso "Canal", ou com parênteses rectos no nome não permite
+uma menção automática. Se chegar uma mensagem nova, a selecção mantém
+o emissor original; se sair do histórico, é preciso voltar a seleccionar.
+
+## Filtros de mensagens (V1.1.0-a3)
+
+No menu principal, escolhe **F - Filtros** ou prime **F8** no menu/chat.
+Os filtros são locais e globais para todos os canais e conversas privadas
+desta instalação; não são comandos do firmware nem impedem a recepção RF.
+
+- B: novo filtro de emissor (nome exacto; em privadas também se aceita o
+  prefixo de chave de 12 caracteres hexadecimais).
+- C: novo filtro de conteúdo (qualquer ocorrência literal do trecho no
+  corpo da mensagem). Não são expressões regulares nem padrões wildcard.
+- Setas: escolher regra; ESPAÇO alterna activa/inactiva, ENTER ou E edita,
+  D apaga (com confirmação), P pausa/retoma todos os filtros, ESC volta.
+- No chat: F7, escolher mensagem recebida, B ou C. O nome/texto aparece
+  pré-preenchido e pode ser alterado (Ctrl-U limpa); ENTER e S confirmam.
+  Não se alteram os rascunhos nem se enviam mensagens automaticamente.
+
+Exemplos: emissor `aviso` bloqueia também `AVISO` mas não `avisos`;
+conteúdo `mensagem repetida` bloqueia o trecho independentemente do
+emissor. A comparação normaliza Unicode e ignora maiúsculas/minúsculas,
+mas não elimina acentos. Em canais, os nomes não são autenticados
+e podem mudar ou ser imitados; o nome de recurso "Canal" (emissor
+desconhecido) não é usado para bloquear por nome. Usa conteúdo nesse caso.
+
+Uma mensagem nova que coincida com uma regra activa não entra no chat,
+histórico SQLite ou contador de não lidas. O contador acumula uma ocorrência
+por recepção descartada, atribuída à primeira regra coincidente na ordem
+da lista. Mensagens antigas já guardadas ficam ocultas sem serem apagadas:
+desactivar a regra torna-as visíveis de novo, enquanto ainda estiverem no
+histórico. As novas descartadas não podem ser recuperadas. Mensagens
+enviadas pelo utilizador, ACK e rascunhos nunca são filtrados.
+O contador global conserva o total mesmo após apagar/editar regras;
+editar o padrão reinicia apenas o contador dessa regra. As não lidas
+acompanham as últimas 200 mensagens recebidas por conversa.
+
+A lista (até 128 regras, 512 caracteres por padrão), estados activo/inactivo,
+pausa e contadores guardam-se automaticamente em `meshterm.filters.json`
+na pasta de execução. O modo demo usa `meshterm.demo.filters.json` separado.
+O ficheiro é JSON local sem cifra, podendo conter nomes e trechos de mensagens.
+Não o publiques no GitHub. Não está incluído no backup de configuração
+MeshCore, nem contém chaves da placa. Se o ficheiro estiver inválido, o
+programa avisa, não bloqueia mensagens e não o substitui; corrige-o ou
+guarda-o noutro local antes de reiniciar. Se falhar uma escrita, o programa
+avisa e mantém o contador em memória até poder guardá-lo.
 
 Em contactos, apenas nós tipo Chat conhecidos e inequívocos permitem
 enviar privadas. Outros tipos ficam em leitura. O utilizador continua
@@ -407,7 +487,7 @@ Em Debian, Ubuntu ou Raspberry Pi OS:
 
 ```sh
 sudo apt install python3 python3-venv
-cd MeshTerm  # ou MeshTerm_V1.0.1 se usares o ZIP da Release
+cd MeshTerm  # ou MeshTerm_V1.1.0-a3 se usares o ZIP de teste
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 .venv/bin/python meshterm.py --ports
@@ -454,9 +534,21 @@ distribuições ou arquitecturas antigas.
   nesta versão, nem ensaio em Windows ou num Raspberry Pi real.
 - V1.0.1: quatro testes de regressão do tema, incluindo modo monocromático
   e paletas limitadas; teste PTY da cor de todo o ecrã em 40×24 e 80×25.
-  Falta confirmar a cor no Windows na bancada do utilizador.
+  O utilizador confirmou a cor no Windows.
+- V1.1.0-a1: 28 testes automáticos em Linux/Python 3.12, incluindo sete
+  novos testes de navegação. Testes PTY em 40×20, 40×24 e 80×25;
+  regressão de conversas, backups/restauro, idioma e fósforo concluída.
+- V1.1.0-a2: 39 testes automáticos em Linux/Python 3.12; 11 novos testes
+  da selecção e menções. Inclui ensaios PTY em 40×20, 40×24 e 80×25.
+- V1.1.0-a2.1: 42 testes automáticos em Linux/Python 3.12. Inclui testes
+  do caminho de desenho Windows, simulado também em terminais PTY
+  de 120×37 (40 colunas centradas), 80×25 e 40×20.
+  O utilizador confirmou que a barra ainda surge em janelas CMD maiores.
+- V1.1.0-a3: 55 testes automáticos em Linux/Python 3.12, incluindo 13
+  novos testes dos filtros; ensaios PTY em 40×20, 40×24 e 80×25.
+  Falta ensaio com Windows, Raspberry Pi e rádio físico.
 - Não implementa ainda login em repetidores/rooms, cartões de
-  contactos assinados antigos, edição/remoção, bloqueios, configurações avançadas, telemetria, BLE ou TCP.
+  contactos assinados antigos, edição/remoção de contactos, bloqueios no firmware, configurações avançadas, telemetria, BLE ou TCP.
 - Não é recomendada a execução simultânea com outro cliente conectado
   ao rádio, pois a leitura da fila de mensagens é consumptiva.
 
@@ -467,7 +559,9 @@ python -m unittest discover -s tests -v
 O teste de integração PTY só se executa em Linux com a dependência instalada.
 Teste de interface opcional (Linux): instalar pexpect e pyte, depois
 `python tests/ui_smoke.py`, `python tests/ui_backup.py`, `python tests/ui_restore.py`
-`python tests/ui_language.py` e `python tests/ui_theme.py`.
+`python tests/ui_language.py`, `python tests/ui_theme.py`,
+`python tests/ui_navigation.py`, `python tests/ui_mentions.py`,
+`python tests/ui_console_guard.py` e `python tests/ui_filters.py`.
 
 ## Próximas fases
 
@@ -476,7 +570,9 @@ Teste de interface opcional (Linux): instalar pexpect e pyte, depois
 3. V0.3: backups, preferências e anúncio manual.
 4. V0.4: restauro controlado, configuração RF e histórico persistente.
 5. V1.0: interface bilingue e portabilidade confirmada em Linux.
-6. Eventual próxima geração: telemetria e pesquisa.
-7. Variante Raspberry Pi ligada a TV CRT / terminal físico Minitel.
+6. V1.1: navegação por setas, menções e filtros persistentes com contador
+   (alfa); terminal série ANSI/VT100 independente da Heltec (planeado).
+   Prioridade: Windows, Linux e Raspberry Pi com TV CRT.
+7. Mais tarde: terminal físico Minitel, telemetria e pesquisa.
 
 Referência API: https://github.com/meshcore-dev/meshcore_py

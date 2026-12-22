@@ -36,7 +36,7 @@ def check(w, h, palette):
         def expect_theme(color, text, duration=.55):
             view = read(duration)
             assert text in view, view
-            assert "V1.0.1" in view, view
+            assert "V1.1.0-a3" in view, view
             assert "F6 COR" in view, view
             count = 0
             for y, row in enumerate(screen.display):
